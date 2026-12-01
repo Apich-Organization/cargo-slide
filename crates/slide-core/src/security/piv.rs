@@ -619,36 +619,31 @@ impl MockPivCard {
         use rsa::pkcs8::EncodePrivateKey as _;
 
         struct MockRng(u64);
-        impl rsa::rand_core::RngCore for MockRng {
-            fn next_u32(&mut self) -> u32 {
-                self.next_u64() as u32
+        impl rsa::rand_core::TryRng for MockRng {
+            type Error = std::convert::Infallible;
+
+            fn try_next_u32(&mut self) -> std::result::Result<u32, Self::Error> {
+                Ok(self.try_next_u64()? as u32)
             }
 
-            fn next_u64(&mut self) -> u64 {
+            fn try_next_u64(&mut self) -> std::result::Result<u64, Self::Error> {
                 self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
-                self.0
-            }
-
-            fn fill_bytes(
-                &mut self,
-                dest: &mut [u8],
-            ) {
-                for chunk in dest.chunks_mut(8) {
-                    let val = self.next_u64().to_le_bytes();
-                    let take = chunk.len();
-                    chunk.copy_from_slice(&val[..take]);
-                }
+                Ok(self.0)
             }
 
             fn try_fill_bytes(
                 &mut self,
                 dest: &mut [u8],
-            ) -> std::result::Result<(), rsa::rand_core::Error> {
-                self.fill_bytes(dest);
+            ) -> std::result::Result<(), Self::Error> {
+                for chunk in dest.chunks_mut(8) {
+                    let val = self.try_next_u64()?.to_le_bytes();
+                    let take = chunk.len();
+                    chunk.copy_from_slice(&val[..take]);
+                }
                 Ok(())
             }
         }
-        impl rsa::rand_core::CryptoRng for MockRng {}
+        impl rsa::rand_core::TryCryptoRng for MockRng {}
 
         let mut rng = MockRng(0x0005_11DE_91B1);
         let rsa_priv = rsa::RsaPrivateKey::new(&mut rng, 2048)

@@ -105,8 +105,8 @@ pub fn rsa_oaep_encrypt(
     pub_key: &RsaPublicKey,
     plaintext: &[u8],
 ) -> Result<Vec<u8>> {
-    let mut rng = rsa::rand_core::OsRng;
-    let padding = rsa::Oaep::new::<rsa::sha2::Sha256>();
+    let padding = rsa::Oaep::<rsa::sha2::Sha256>::new();
+    let mut rng = rand::rng();
     pub_key
         .encrypt(&mut rng, padding, plaintext)
         .map_err(|e| SlideError::Crypto(format!("RSA-OAEP encryption failed: {e}")))
@@ -117,7 +117,7 @@ pub fn rsa_oaep_decrypt(
     priv_key: &RsaPrivateKey,
     ciphertext: &[u8],
 ) -> Result<Zeroizing<Vec<u8>>> {
-    let padding = rsa::Oaep::new::<rsa::sha2::Sha256>();
+    let padding = rsa::Oaep::<rsa::sha2::Sha256>::new();
     let decrypted = priv_key
         .decrypt(padding, ciphertext)
         .map_err(|e| SlideError::Crypto(format!("RSA-OAEP decryption failed: {e}")))?;
@@ -250,74 +250,44 @@ pub fn rsa_sign_sha3_512(
     priv_key: &RsaPrivateKey,
     digest_sha3_512: &[u8; 64],
 ) -> Result<Vec<u8>> {
-    use rsa::BigUint;
-    use rsa::traits::PrivateKeyParts as _;
-    use rsa::traits::PublicKeyParts as _;
-
-    let k = priv_key.size();
-    let padded = pkcs1v15_pad_sha3_512(digest_sha3_512, k)?;
-    let m = BigUint::from_bytes_be(&padded);
-    let s = m.modpow(priv_key.d(), priv_key.n());
-    let s_bytes = s.to_bytes_be();
-    let mut sig = vec![0u8; k];
-    let offset = k.saturating_sub(s_bytes.len());
-    sig[offset..].copy_from_slice(&s_bytes);
-    Ok(sig)
+    let scheme = rsa::Pkcs1v15Sign {
+        hash_len: Some(64),
+        prefix: SHA3_512_DIGEST_INFO_PREFIX.into(),
+    };
+    priv_key
+        .sign(scheme, digest_sha3_512)
+        .map_err(|e| SlideError::Crypto(format!("RSA PKCS#1 v1.5 signing failed: {e}")))
 }
 
 /// Verify an RSA PKCS#1 v1.5 signature against a SHA3-512 digest (RSAVP1).
-/// Validates modular exponentiation s^e mod n using strictly constant-time canonical
-/// comparison (`subtle::ConstantTimeEq`) to eliminate Bleichenbacher and Marvin timing side-channels.
 pub fn rsa_verify_sha3_512(
     pub_key: &RsaPublicKey,
     digest_sha3_512: &[u8; 64],
     signature_bytes: &[u8],
 ) -> Result<()> {
-    use rsa::BigUint;
-    use rsa::traits::PublicKeyParts as _;
-    use subtle::ConstantTimeEq as _;
-
-    let k = pub_key.size();
-    if signature_bytes.len() != k {
-        return Err(SlideError::IntegrityCheckFailed(format!(
-            "RSA signature length mismatch: expected {k} bytes, got {}",
-            signature_bytes.len()
-        )));
+    let scheme_sha3 = rsa::Pkcs1v15Sign {
+        hash_len: Some(64),
+        prefix: SHA3_512_DIGEST_INFO_PREFIX.into(),
+    };
+    if pub_key
+        .verify(scheme_sha3, digest_sha3_512, signature_bytes)
+        .is_ok()
+    {
+        return Ok(());
     }
 
-    let s = BigUint::from_bytes_be(signature_bytes);
-    let n = pub_key.n();
-    let e = pub_key.e();
-    if s >= *n {
-        return Err(SlideError::IntegrityCheckFailed(
-            "RSA signature value out of range (s >= n)".to_string(),
-        ));
-    }
-
-    let m = s.modpow(e, n);
-    let m_bytes = m.to_bytes_be();
-    let mut em = vec![0u8; k];
-    let offset = k.saturating_sub(m_bytes.len());
-    em[offset..].copy_from_slice(&m_bytes);
-
-    // Precompute the expected canonical EMSA-PKCS1-v1_5 blocks
-    let expected_sha3 = pkcs1v15_pad_sha3_512(digest_sha3_512, k)?;
-    let expected_legacy =
-        pkcs1v15_pad_with_prefix(digest_sha3_512, &SHA512_LEGACY_DIGEST_INFO_PREFIX, k)?;
-
-    // Strict constant-time comparison against canonical padded representations
-    let valid_sha3 = em.ct_eq(&expected_sha3);
-    let valid_legacy = em.ct_eq(&expected_legacy);
-    let is_valid: bool = (valid_sha3 | valid_legacy).into();
-
-    if !is_valid {
-        return Err(SlideError::IntegrityCheckFailed(
-            "RSA SHA3-512 signature verification failed: signature invalid or digest mismatch"
-                .to_string(),
-        ));
-    }
-
-    Ok(())
+    let scheme_legacy = rsa::Pkcs1v15Sign {
+        hash_len: Some(64),
+        prefix: SHA512_LEGACY_DIGEST_INFO_PREFIX.into(),
+    };
+    pub_key
+        .verify(scheme_legacy, digest_sha3_512, signature_bytes)
+        .map_err(|_| {
+            SlideError::IntegrityCheckFailed(
+                "RSA SHA3-512 signature verification failed: signature invalid or digest mismatch"
+                    .to_string(),
+            )
+        })
 }
 
 
@@ -452,7 +422,7 @@ mod tests {
 
     #[test]
     fn test_rsa_sha3_512_sign_and_verify() {
-        let mut rng = rsa::rand_core::OsRng;
+        let mut rng = rand::rng();
         let priv_key = RsaPrivateKey::new(&mut rng, 2048).expect("failed to generate RSA-2048 key");
         let pub_key = priv_key.to_public_key();
 

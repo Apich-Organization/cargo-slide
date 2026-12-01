@@ -339,6 +339,7 @@ pub fn execute_binary(
 
     let encrypted_bin_file = build_path.join("encrypted_deck.bin");
     let deck_file = build_path.join("deck.json");
+    let compressed_deck_file = build_path.join("deck.json.xz");
 
     if encrypt {
         use slide_core::security::AuthMode;
@@ -453,13 +454,20 @@ pub fn execute_binary(
         if deck_file.exists() {
             let _ = std::fs::remove_file(&deck_file);
         }
+        if compressed_deck_file.exists() {
+            let _ = std::fs::remove_file(&compressed_deck_file);
+        }
     } else {
-        // Serialize deck to JSON to be embedded via include_str!
-        let deck_json = serde_json::to_string(&deck)?;
-        let should_write_deck =
-            std::fs::read_to_string(&deck_file).map_or(true, |existing| existing != deck_json);
+        // Serialize deck to JSON and compress with LZMA2/XZ to avoid binary bloat
+        let deck_json = serde_json::to_vec(&deck)?;
+        let compressed_deck = slide_core::package::compress_xz_bytes(&deck_json)?;
+        let should_write_deck = std::fs::read(&compressed_deck_file)
+            .map_or(true, |existing| existing != compressed_deck);
         if should_write_deck {
-            write(&deck_file, &deck_json)?;
+            write(&compressed_deck_file, &compressed_deck)?;
+        }
+        if deck_file.exists() {
+            let _ = std::fs::remove_file(&deck_file);
         }
         if encrypted_bin_file.exists() {
             let _ = std::fs::remove_file(&encrypted_bin_file);
@@ -678,8 +686,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {{
             r#"use slide_player::prelude::*;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {{
-    let deck_json = include_str!("../deck.json");
-    let deck: SlideDeck = serde_json::from_str(deck_json)?;
+    const COMPRESSED_DECK: &[u8] = include_bytes!("../deck.json.xz");
+    let deck_bytes = slide_core::package::decompress_xz_bytes(COMPRESSED_DECK)?;
+    let deck: SlideDeck = serde_json::from_slice(&deck_bytes)?;
 
     SlideApp::from_deck(deck)
         .default_animation("{safe_animation}")

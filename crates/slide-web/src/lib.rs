@@ -2025,7 +2025,9 @@ fn ChartInspectorModal(
                         d.series.iter().filter(|s| vs.contains(&s.name)).any(|s| {
                             if let Some(&val) = s.values.get(cat_i) {
                                 let formatted = d.format_number(val).to_lowercase();
-                                if formatted.contains(&q_lower) || val.to_string().contains(&q_lower) {
+                                if formatted.contains(&q_lower)
+                                    || val.to_string().contains(&q_lower)
+                                {
                                     return true;
                                 }
                             }

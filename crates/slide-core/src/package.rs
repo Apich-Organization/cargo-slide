@@ -407,6 +407,33 @@ pub fn pack_deck_with_source_and_assets(
     Ok(())
 }
 
+/// Compress arbitrary bytes using LZMA2/XZ at maximum compression ratio (Level 9 + Extreme preset).
+pub fn compress_xz_bytes(data: &[u8]) -> Result<Vec<u8>> {
+    const LZMA_PRESET_EXTREME: u32 = 1 << 31;
+    let mut compressed = Vec::new();
+    let stream = xz2::stream::Stream::new_easy_encoder(
+        9 | LZMA_PRESET_EXTREME,
+        xz2::stream::Check::Crc64,
+    )
+    .map_err(|e| SlideError::Compilation(format!("Failed to initialize LZMA2 encoder: {e}")))?;
+    let mut encoder = xz2::write::XzEncoder::new_stream(&mut compressed, stream);
+    encoder.write_all(data)?;
+    encoder
+        .finish()
+        .map_err(|e| SlideError::Compilation(format!("LZMA2 compression error: {e}")))?;
+    Ok(compressed)
+}
+
+/// Decompress LZMA2/XZ-compressed bytes into raw bytes.
+pub fn decompress_xz_bytes(compressed: &[u8]) -> Result<Vec<u8>> {
+    let mut decompressor = xz2::read::XzDecoder::new(compressed);
+    let mut out = Vec::new();
+    decompressor
+        .read_to_end(&mut out)
+        .map_err(|e| SlideError::Compilation(format!("LZMA2 decompression error: {e}")))?;
+    Ok(out)
+}
+
 /// Package a `SlideDeck` into a standalone `.slide` file using LZMA2 maximum compression.
 pub fn pack_deck_to_file(
     deck: &SlideDeck,
