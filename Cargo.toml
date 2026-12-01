@@ -61,7 +61,7 @@ clap = { version = "4.6", features = ["derive", "cargo"] }
 thiserror = "2.0"
 open = "5.4"
 minifb = "0.29"
-notify = "8.2"
+notify = "9.0"
 tempfile = "3.27"
 walkdir = "2.5"
 rodio = "0.23"
