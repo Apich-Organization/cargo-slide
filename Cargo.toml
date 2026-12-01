@@ -48,7 +48,7 @@ slide-core = { path = "crates/slide-core", version = "0.7.0" }
 slide-player = { path = "crates/slide-player", version = "0.7.0" }
 slide-theme = { path = "crates/slide-theme", version = "0.7.0" }
 
-resvg = "0.49"
+resvg = "0.50"
 usvg = "0.49"
 tiny-skia = "0.12"
 tiny-skia-path = "0.12"
