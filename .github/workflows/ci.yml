@@ -38,7 +38,7 @@ jobs:
           components: clippy
 
       - name: Setup Typst CLI
-        uses: typst-community/setup-typst@v4
+        uses: typst-community/setup-typst@v5
 
       - name: Cargo Cache
         uses: actions/cache@v4
