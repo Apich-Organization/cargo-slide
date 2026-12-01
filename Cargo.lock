@@ -5797,7 +5797,7 @@ dependencies = [
  "tempfile",
  "tiny-skia 0.12.0",
  "typst-syntax",
- "usvg 0.49.0",
+ "usvg 0.50.0",
 ]
 
 [[package]]
@@ -5815,7 +5815,7 @@ dependencies = [
  "slide-core",
  "thiserror 2.0.21",
  "tiny-skia 0.12.0",
- "usvg 0.49.0",
+ "usvg 0.50.0",
  "x11-dl",
  "zeroize",
 ]
