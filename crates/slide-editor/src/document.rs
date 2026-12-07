@@ -45,6 +45,10 @@ pub struct EditorDocument {
     pub title: String,
     /// Absolute or relative path to the file on disk (if saved)
     pub file_path: Option<PathBuf>,
+    /// Root entrypoint `.typ` file for multi-file projects (equals `file_path` for single-file `.typ`)
+    pub entrypoint_path: Option<PathBuf>,
+    /// All discovered Typst files in the current project (`[entrypoint, ...modules]`)
+    pub module_files: Vec<PathBuf>,
     /// Format of the document
     pub format: DocumentFormat,
     /// The full Typst source code of the document
@@ -124,6 +128,8 @@ impl EditorDocument {
         let mut doc = Self {
             title: title.to_string(),
             file_path: None,
+            entrypoint_path: None,
+            module_files: Vec::new(),
             format: DocumentFormat::Typst,
             source_text: default_source,
             is_dirty: false,
@@ -170,6 +176,8 @@ impl EditorDocument {
         let mut doc = Self {
             title: title.to_string(),
             file_path: None,
+            entrypoint_path: None,
+            module_files: Vec::new(),
             format: DocumentFormat::Typst,
             source_text: default_source,
             is_dirty: false,
@@ -190,16 +198,21 @@ impl EditorDocument {
         doc
     }
 
-    /// Open a document from a path (.typ or .slide)
+    /// Open a document from a path (.typ, .slide, or project directory)
     pub fn open(path: &Path) -> Result<Self> {
-        let abs_path = if path.is_absolute() {
-            path.to_path_buf()
-        } else if let Ok(can) = path.canonicalize() {
-            can
-        } else if let Ok(cwd) = std::env::current_dir() {
-            cwd.join(path)
+        let resolved_input = if path.is_dir() {
+            slide_core::compiler::resolve_presentation_target(path)?
         } else {
             path.to_path_buf()
+        };
+        let abs_path = if resolved_input.is_absolute() {
+            resolved_input
+        } else if let Ok(can) = resolved_input.canonicalize() {
+            can
+        } else if let Ok(cwd) = std::env::current_dir() {
+            cwd.join(resolved_input)
+        } else {
+            resolved_input
         };
 
         let ext = abs_path
@@ -487,6 +500,8 @@ impl EditorDocument {
                         title
                     },
                     file_path: Some(path.to_path_buf()),
+                    entrypoint_path: source_file.clone(),
+                    module_files: Vec::new(),
                     format: DocumentFormat::SlidePackage,
                     source_text: reconstructed_source,
                     is_dirty: false,
@@ -503,6 +518,7 @@ impl EditorDocument {
                     encryption_signer_slot: Some(signer_slot),
                     encryption_mnemonic_words: None,
                 };
+                doc.refresh_module_files();
                 doc.sync_chunks_from_source();
                 return Ok(doc);
             }
@@ -577,6 +593,8 @@ impl EditorDocument {
             let mut doc = Self {
                 title,
                 file_path: Some(path.to_path_buf()),
+                entrypoint_path: source_file,
+                module_files: Vec::new(),
                 format: DocumentFormat::SlidePackage,
                 source_text: reconstructed_source,
                 is_dirty: false,
@@ -593,6 +611,7 @@ impl EditorDocument {
                 encryption_signer_slot: None,
                 encryption_mnemonic_words: None,
             };
+            doc.refresh_module_files();
             doc.sync_chunks_from_source();
             Ok(doc)
         } else {
@@ -612,7 +631,9 @@ impl EditorDocument {
 
             let mut doc = Self {
                 title,
-                file_path: Some(abs_path),
+                file_path: Some(abs_path.clone()),
+                entrypoint_path: Some(abs_path),
+                module_files: Vec::new(),
                 format: DocumentFormat::Typst,
                 source_text: content,
                 is_dirty: false,
@@ -629,6 +650,7 @@ impl EditorDocument {
                 encryption_signer_slot: None,
                 encryption_mnemonic_words: None,
             };
+            doc.refresh_module_files();
             doc.sync_chunks_from_source();
             Ok(doc)
         }
@@ -880,13 +902,97 @@ impl EditorDocument {
             let _ = std::fs::create_dir_all(parent_dir);
             std::fs::write(&abs_path, &self.source_text)?;
             self.format = DocumentFormat::Typst;
-            self.assets_dir = Some(parent_dir.to_path_buf());
+            if self.entrypoint_path.is_none() {
+                self.entrypoint_path = Some(abs_path.clone());
+            }
+            if self.assets_dir.is_none()
+                || self.entrypoint_path.as_deref() == Some(abs_path.as_path())
+            {
+                self.assets_dir = Some(parent_dir.to_path_buf());
+            }
         }
 
         self.file_path = Some(path.clone());
         self.is_dirty = false;
+        self.refresh_module_files();
         let _ = self.clear_recovery_draft();
         Ok(path)
+    }
+
+    /// Re-discover all transitive Typst modules from `entrypoint_path` (or `file_path`).
+    pub fn refresh_module_files(&mut self) {
+        let ep = self.entrypoint_path.as_deref().or_else(|| {
+            self.file_path
+                .as_deref()
+                .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("typ"))
+        });
+        self.module_files = ep
+            .map(|p| slide_core::modules::ModuleGraph::discover(p).all_files())
+            .unwrap_or_default();
+    }
+
+    /// Return the project entrypoint path to use when compiling or packaging.
+    #[must_use]
+    pub fn compile_entrypoint(&self) -> Option<&Path> {
+        self.entrypoint_path
+            .as_deref()
+            .or(self.file_path.as_deref())
+    }
+
+    /// Return the Typst source text to compile for live preview.
+    ///
+    /// When editing a sub-module (`file_path != entrypoint_path`), flushes any unsaved sub-module
+    /// changes to disk and reads the project entrypoint so the full multi-file deck compiles.
+    #[must_use]
+    pub fn compile_source_text(&self) -> String {
+        if self.format == DocumentFormat::Typst
+            && self.file_path != self.entrypoint_path
+            && let Some(ep) = self.entrypoint_path.as_deref()
+        {
+            if self.is_dirty
+                && let Some(ref current_path) = self.file_path
+                && current_path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("typ"))
+            {
+                let _ = std::fs::write(current_path, &self.source_text);
+            }
+            if let Ok(ep_src) = std::fs::read_to_string(ep) {
+                return ep_src;
+            }
+        }
+        self.source_text.clone()
+    }
+
+    /// Switch the active editable `.typ` file within the current multi-file project.
+    ///
+    /// Flushes unsaved edits in the current `.typ` buffer to disk before loading `target`,
+    /// while preserving `entrypoint_path`, `assets_dir`, and `module_files`.
+    pub fn switch_active_file(
+        &mut self,
+        target: &Path,
+    ) -> Result<()> {
+        if self.is_dirty
+            && let Some(ref current_path) = self.file_path
+            && current_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("typ"))
+        {
+            std::fs::write(current_path, &self.source_text)?;
+        }
+
+        let new_content = std::fs::read_to_string(target)?;
+        if self.entrypoint_path.is_none() {
+            self.entrypoint_path = self.file_path.clone();
+        }
+        self.file_path = Some(target.to_path_buf());
+        self.source_text = new_content;
+        self.is_dirty = false;
+        self.sync_chunks_from_source();
+        self.refresh_module_files();
+        Ok(())
     }
 
     /// Helper to convert a SlideDeck into editable Typst source

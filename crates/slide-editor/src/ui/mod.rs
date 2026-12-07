@@ -1,5 +1,6 @@
 //! UI components and layout for Slide Editor.
 
+pub mod inspector;
 pub mod modals;
 pub mod sidebar;
 pub mod statusbar;

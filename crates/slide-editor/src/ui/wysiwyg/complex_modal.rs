@@ -147,26 +147,7 @@ fn extract_first_string_arg(args: &str) -> Option<String> {
     }
 }
 
-fn extract_arg_str(
-    args: &str,
-    key: &str,
-) -> Option<String> {
-    let pattern = format!("{key}:");
-    let idx = args.find(&pattern)?;
-    let after = args[idx + pattern.len()..].trim_start();
-    if let Some(stripped) = after.strip_prefix('"') {
-        let end_quote = stripped.find('"')?;
-        Some(stripped[..end_quote].to_string())
-    } else {
-        let end = after.find([',', '\n', ')']).unwrap_or(after.len());
-        let val = after[..end].trim().trim_matches('"');
-        if val.is_empty() || val == "none" {
-            None
-        } else {
-            Some(val.to_string())
-        }
-    }
-}
+use crate::model::typst_utils::extract_arg_str;
 
 type ParsedTableData = (
     usize,

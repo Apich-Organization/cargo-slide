@@ -680,14 +680,14 @@ impl CompilerBridge {
             let project_root = doc
                 .assets_dir
                 .as_deref()
-                .or_else(|| doc.file_path.as_deref().and_then(|p| p.parent()));
-            self.compile_source(&doc.source_text, project_root)
+                .or_else(|| doc.compile_entrypoint().and_then(Path::parent));
+            self.compile_source(&doc.compile_source_text(), project_root)
                 .map_err(|d| SlideError::Compilation(d.full_stderr))?
         };
 
         if include_source {
-            let temp_entrypoint = if let Some(ref p) = doc.file_path {
-                p.clone()
+            let temp_entrypoint = if let Some(p) = doc.compile_entrypoint() {
+                p.to_path_buf()
             } else {
                 let base = doc.assets_dir.clone().unwrap_or_else(std::env::temp_dir);
                 let tmp = base.join(".slide_temp_source.typ");
@@ -703,7 +703,7 @@ impl CompilerBridge {
                 Some(&temp_entrypoint),
             );
 
-            if doc.file_path.is_none() {
+            if doc.compile_entrypoint().is_none() {
                 let _ = std::fs::remove_file(&temp_entrypoint);
             }
             res
@@ -737,8 +737,8 @@ impl CompilerBridge {
             let project_root = doc
                 .assets_dir
                 .as_deref()
-                .or_else(|| doc.file_path.as_deref().and_then(|p| p.parent()));
-            self.compile_source(&doc.source_text, project_root)
+                .or_else(|| doc.compile_entrypoint().and_then(Path::parent));
+            self.compile_source(&doc.compile_source_text(), project_root)
                 .map_err(|d| SlideError::Compilation(d.full_stderr))?
         };
 

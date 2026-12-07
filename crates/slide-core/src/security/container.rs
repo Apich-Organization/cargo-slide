@@ -220,15 +220,20 @@ impl EncryptedSlideContainer {
                 ) {
                     meta.is_editable = true;
                     if meta.entrypoint.is_none() {
-                        let candidate_entry = if base.join("slides.typ").is_file() {
-                            Some("slides.typ".to_string())
-                        } else if base.join("source.typ").is_file() {
-                            Some("source.typ".to_string())
-                        } else if base.join("presentation.typ").is_file() {
-                            Some("presentation.typ".to_string())
-                        } else {
-                            None
-                        };
+                        let candidate_entry = crate::modules::resolve_presentation_entrypoint(base)
+                            .ok()
+                            .filter(|p| {
+                                p.extension()
+                                    .and_then(|e| e.to_str())
+                                    .is_some_and(|e| e.eq_ignore_ascii_case("typ"))
+                            })
+                            .and_then(|p| p.strip_prefix(base).ok().map(Path::to_path_buf))
+                            .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+                            .or_else(|| {
+                                base.join("source.typ")
+                                    .is_file()
+                                    .then(|| "source.typ".to_string())
+                            });
                         meta.entrypoint = candidate_entry;
                     }
                     serde_json::to_vec_pretty(&meta).unwrap_or(existing_manifest)
@@ -242,15 +247,20 @@ impl EncryptedSlideContainer {
                 .map(|d| d.as_secs().to_string())
                 .unwrap_or_default();
             let entrypoint = if include_source && let Some(base) = assets_dir {
-                if base.join("slides.typ").is_file() {
-                    Some("slides.typ".to_string())
-                } else if base.join("source.typ").is_file() {
-                    Some("source.typ".to_string())
-                } else if base.join("presentation.typ").is_file() {
-                    Some("presentation.typ".to_string())
-                } else {
-                    None
-                }
+                crate::modules::resolve_presentation_entrypoint(base)
+                    .ok()
+                    .filter(|p| {
+                        p.extension()
+                            .and_then(|e| e.to_str())
+                            .is_some_and(|e| e.eq_ignore_ascii_case("typ"))
+                    })
+                    .and_then(|p| p.strip_prefix(base).ok().map(Path::to_path_buf))
+                    .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+                    .or_else(|| {
+                        base.join("source.typ")
+                            .is_file()
+                            .then(|| "source.typ".to_string())
+                    })
             } else {
                 None
             };
@@ -349,6 +359,36 @@ impl EncryptedSlideContainer {
                                     let _ =
                                         tar_builder.append_data(&mut header, rel_str, &data[..]);
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. If include_source is true, bundle all project .typ modules across subdirectories
+            if include_source {
+                for entry in walkdir::WalkDir::new(base)
+                    .into_iter()
+                    .filter_entry(|e| !crate::modules::is_ignored_path(e.path()))
+                    .flatten()
+                {
+                    if entry.file_type().is_file() {
+                        let file_path = entry.path();
+                        if file_path
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .is_some_and(|e| e.eq_ignore_ascii_case("typ"))
+                            && let Ok(rel) = file_path.strip_prefix(base)
+                        {
+                            let rel_str = rel.to_string_lossy().replace('\\', "/");
+                            if added_paths.insert(rel_str.clone())
+                                && let Ok(data) = std::fs::read(file_path)
+                            {
+                                let mut header = tar::Header::new_gnu();
+                                header.set_size(data.len() as u64);
+                                header.set_mode(0o644);
+                                header.set_cksum();
+                                let _ = tar_builder.append_data(&mut header, rel_str, &data[..]);
                             }
                         }
                     }

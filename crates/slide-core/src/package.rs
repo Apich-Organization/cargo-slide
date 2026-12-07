@@ -85,10 +85,16 @@ pub fn pack_deck_with_source_and_assets(
         std::fs::create_dir_all(parent)?;
     }
 
-    let entry_name = source_entrypoint
-        .and_then(|p| p.file_name())
-        .and_then(|s| s.to_str())
-        .map(|s| s.to_string());
+    let entry_name = source_entrypoint.map(|p| {
+        if let Some(base) = assets_dir
+            && let Ok(rel) = p.strip_prefix(base)
+        {
+            return rel.to_string_lossy().replace('\\', "/");
+        }
+        p.file_name()
+            .and_then(|s| s.to_str())
+            .map_or_else(|| "slides.typ".to_string(), ToString::to_string)
+    });
 
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -194,9 +200,33 @@ pub fn pack_deck_with_source_and_assets(
             }
         }
 
-        // Recursively bundle all .typ files under assets_dir
+        // Bundle all transitive modules from ModuleGraph (in case any lie outside assets_dir or in subdirs)
+        let mut referenced_fonts = std::collections::HashSet::new();
+        if let Some(src_path) = source_entrypoint {
+            let graph = crate::modules::ModuleGraph::discover(src_path);
+            for mod_file in graph.all_files() {
+                if let Ok(c) = std::fs::read_to_string(&mod_file) {
+                    for f in crate::font::extract_font_families_from_typst(&c) {
+                        referenced_fonts.insert(f);
+                    }
+                }
+                let rel_opt = assets_dir
+                    .and_then(|base| mod_file.strip_prefix(base).ok())
+                    .or_else(|| mod_file.strip_prefix(&graph.root_dir).ok());
+                if let Some(rel) = rel_opt {
+                    let rel_str = rel.to_string_lossy().replace('\\', "/");
+                    add_file_to_tar(&mut tar_builder, &mut added_paths, &rel_str, &mod_file)?;
+                }
+            }
+        }
+
+        // Recursively bundle all non-ignored .typ files under assets_dir and extract fonts
         if let Some(base) = assets_dir {
-            for entry in walkdir::WalkDir::new(base).into_iter().flatten() {
+            for entry in walkdir::WalkDir::new(base)
+                .into_iter()
+                .filter_entry(|e| !crate::modules::is_ignored_path(e.path()))
+                .flatten()
+            {
                 let path = entry.path();
                 if path.is_file()
                     && path.extension().and_then(|e| e.to_str()) == Some("typ")
@@ -204,32 +234,10 @@ pub fn pack_deck_with_source_and_assets(
                 {
                     let rel_str = rel.to_string_lossy().replace('\\', "/");
                     add_file_to_tar(&mut tar_builder, &mut added_paths, &rel_str, path)?;
-                }
-            }
-        }
-
-        // Bundle referenced system fonts into fonts/ directory in package
-        let mut referenced_fonts = std::collections::HashSet::new();
-        if let Some(src_path) = source_entrypoint
-            && let Ok(src_content) = std::fs::read_to_string(src_path)
-        {
-            for f in crate::font::extract_font_families_from_typst(&src_content) {
-                referenced_fonts.insert(f);
-            }
-        }
-        if let Some(base) = assets_dir {
-            for entry in walkdir::WalkDir::new(base)
-                .max_depth(3)
-                .into_iter()
-                .flatten()
-            {
-                let p = entry.path();
-                if p.is_file()
-                    && p.extension().and_then(|e| e.to_str()) == Some("typ")
-                    && let Ok(c) = std::fs::read_to_string(p)
-                {
-                    for f in crate::font::extract_font_families_from_typst(&c) {
-                        referenced_fonts.insert(f);
+                    if let Ok(c) = std::fs::read_to_string(path) {
+                        for f in crate::font::extract_font_families_from_typst(&c) {
+                            referenced_fonts.insert(f);
+                        }
                     }
                 }
             }
@@ -1123,13 +1131,26 @@ pub fn unpack_package_to_dir(
         return Ok(p);
     }
 
-    // Check common entrypoint file names in output directory
-    let candidates = ["slides.typ", "source.typ", "presentation.typ", "main.typ"];
+    // Check common entrypoint file names / module graph root in output directory
+    let candidates = [
+        "slides.typ",
+        "source.typ",
+        "presentation.typ",
+        "main.typ",
+        "index.typ",
+        "deck.typ",
+    ];
     for cand in candidates {
         let p = output_dir.join(cand);
         if p.is_file() {
             return Ok(p);
         }
+    }
+
+    if let Ok(resolved) = crate::modules::resolve_presentation_entrypoint(output_dir)
+        && resolved.extension().and_then(|e| e.to_str()) == Some("typ")
+    {
+        return Ok(resolved);
     }
 
     // If no .typ file exists, check any .typ file in output directory

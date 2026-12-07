@@ -346,27 +346,36 @@ impl ViewerLauncherApp {
                 Task::none()
             },
             | Message::ExecuteCustomOpenPresentation(hud) => {
-                self.is_custom_open_open = false;
-                let path = PathBuf::from(self.custom_open_path.trim());
-                if path.exists() {
-                    let anim = self.custom_open_animation.clone();
-                    let fs = self.custom_open_fullscreen;
-                    self.launch_path_with_options(path, hud, &anim, fs)
-                } else {
-                    self.show_toast("Specified presentation file does not exist");
-                    Task::none()
+                let raw_path = PathBuf::from(self.custom_open_path.trim());
+                match slide_core::compiler::resolve_presentation_target(&raw_path) {
+                    | Ok(resolved) => {
+                        self.is_custom_open_open = false;
+                        let anim = self.custom_open_animation.clone();
+                        let fs = self.custom_open_fullscreen;
+                        self.launch_path_with_options(resolved, hud, &anim, fs)
+                    },
+                    | Err(e) => {
+                        self.show_toast(&format!("Cannot open path: {e}"));
+                        Task::none()
+                    },
                 }
             },
             | Message::ExecuteCustomOpenInEditor => {
-                self.is_custom_open_open = false;
-                let path = PathBuf::from(self.custom_open_path.trim());
-                if path.exists() {
-                    match launch_slide_editor(&path) {
+                let raw_path = PathBuf::from(self.custom_open_path.trim());
+                let target = if raw_path.is_dir() {
+                    slide_core::compiler::resolve_presentation_target(&raw_path)
+                        .unwrap_or_else(|_| raw_path.clone())
+                } else {
+                    raw_path
+                };
+                if target.exists() {
+                    self.is_custom_open_open = false;
+                    match launch_slide_editor(&target) {
                         | Ok(()) => self.show_toast("Opened in Slide Editor"),
                         | Err(e) => self.show_toast(&format!("Failed to open editor: {}", e)),
                     }
                 } else {
-                    self.show_toast("Specified presentation file does not exist");
+                    self.show_toast("Specified presentation path does not exist");
                 }
                 Task::none()
             },
@@ -1304,7 +1313,10 @@ impl ViewerLauncherApp {
             if t.elapsed().as_secs() < 4 {
                 container(
                     row![
-                        text(msg).size(12).color(theme.accent()),
+                        text(msg)
+                            .size(12)
+                            .color(theme.accent())
+                            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
                         Space::new().width(12),
                         button(text("X").size(11))
                             .style(move |_theme, _status| secondary_button_style(theme))
@@ -1313,6 +1325,7 @@ impl ViewerLauncherApp {
                     ]
                     .align_y(Alignment::Center),
                 )
+                .max_width(580.0)
                 .padding([6, 14])
                 .style(move |_| {
                     badge_container(
@@ -1478,7 +1491,7 @@ impl ViewerLauncherApp {
                     Space::new().height(16),
                     // Path Input
                     row![
-                        text_input("Enter path to .slide, .typ, or deck.json...", &self.custom_open_path)
+                        text_input("Enter path to .slide, .typ, project folder, or deck.json...", &self.custom_open_path)
                             .on_input(Message::CustomOpenPathChanged)
                             .padding([8, 12])
                             .size(13)

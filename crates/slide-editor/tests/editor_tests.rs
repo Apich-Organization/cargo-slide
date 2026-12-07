@@ -5659,6 +5659,7 @@ fn test_save_commits_all_modes_and_syncs_to_source_file() {
 
 #[test]
 fn test_encrypted_document_save_reopen_and_sibling_sync() {
+    let _lock = TEST_ENV_LOCK.lock().unwrap();
     let temp_dir = tempfile::tempdir().expect("create temp dir");
     let slide_path = temp_dir.path().join("secure_deck.slide");
     let sibling_typ_path = temp_dir.path().join("secure_deck.typ");
@@ -6131,6 +6132,7 @@ fn test_responsive_toolbar_proportional_scaling_views() {
             DocumentFormat::Typst,
             true,
             EditorMode::LivePreview,
+            true,
             true,
             true,
             false,

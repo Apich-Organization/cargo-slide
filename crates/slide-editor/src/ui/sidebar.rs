@@ -579,7 +579,75 @@ pub fn view_sidebar<'a>(
         items = items.push(insert_divider(total));
     }
 
+    let modules_section: Element<'a, Message> = if doc.module_files.len() > 1 {
+        let root_dir = doc
+            .assets_dir
+            .as_deref()
+            .or_else(|| doc.compile_entrypoint().and_then(std::path::Path::parent));
+        let mut mod_list = column![].spacing(2);
+        for mod_path in &doc.module_files {
+            let rel_label = root_dir
+                .and_then(|r| mod_path.strip_prefix(r).ok())
+                .unwrap_or(mod_path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let is_active = doc.file_path.as_deref() == Some(mod_path.as_path());
+            let is_entry = doc.entrypoint_path.as_deref() == Some(mod_path.as_path());
+            let mut row_items = row![
+                text(rel_label)
+                    .size(11)
+                    .color(if is_active {
+                        iced::Color::WHITE
+                    } else {
+                        theme.text_primary()
+                    })
+                    .width(Length::Fill),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center);
+            if is_entry {
+                row_items = row_items.push(text("ENTRY").size(9).color(if is_active {
+                    iced::Color::WHITE
+                } else {
+                    theme.accent()
+                }));
+            }
+            let mod_btn = button(row_items)
+                .width(Length::Fill)
+                .padding([4, 8])
+                .style(move |_t, _s| {
+                    if is_active {
+                        theme::primary_button_style(theme)
+                    } else {
+                        theme::subtle_button_style(theme, false)
+                    }
+                })
+                .on_press(Message::SwitchModuleFile(mod_path.clone()));
+            mod_list = mod_list.push(mod_btn);
+        }
+        container(
+            column![
+                text(format!("PROJECT MODULES ({})", doc.module_files.len()))
+                    .size(10)
+                    .color(theme.text_muted()),
+                container(scrollable(mod_list).height(Length::Shrink)).max_height(110.0),
+            ]
+            .spacing(4),
+        )
+        .width(Length::Fill)
+        .padding(iced::Padding {
+            top: 10.0,
+            right: 12.0,
+            bottom: 4.0,
+            left: 12.0,
+        })
+        .into()
+    } else {
+        Space::new().height(0).into()
+    };
+
     let mut content = column![
+        modules_section,
         header,
         search_controls,
         scrollable(items.padding([4, 10]))

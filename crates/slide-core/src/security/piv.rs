@@ -606,7 +606,7 @@ pub struct MockPivCard {
     authenticated: bool,
     pin: String,
     tries_remaining: u8,
-    rsa_priv: rsa::RsaPrivateKey,
+    rsa_priv: rsa::PrivateKey,
     ecc_priv: p256::SecretKey,
     slot_certs: std::collections::HashMap<PivSlot, Vec<u8>>,
 }
@@ -616,7 +616,6 @@ impl MockPivCard {
     /// Create a self-contained in-memory mock card for automated tests.
     pub fn new(pin: &str) -> Result<Self> {
         use p256::pkcs8::EncodePrivateKey as _;
-        use rsa::pkcs8::EncodePrivateKey as _;
 
         struct MockRng(u64);
         impl rsa::rand_core::TryRng for MockRng {
@@ -646,7 +645,7 @@ impl MockPivCard {
         impl rsa::rand_core::TryCryptoRng for MockRng {}
 
         let mut rng = MockRng(0x0005_11DE_91B1);
-        let rsa_priv = rsa::RsaPrivateKey::new(&mut rng, 2048)
+        let rsa_priv = rsa::PrivateKey::new(&mut rng, 2048)
             .map_err(|e| SlideError::Crypto(format!("RSA keygen failed: {e}")))?;
 
         let ecc_bytes = [

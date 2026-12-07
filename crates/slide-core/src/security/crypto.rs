@@ -15,8 +15,8 @@ use p256::ecdsa::SigningKey as EcdsaSigningKey;
 use p256::ecdsa::VerifyingKey as EcdsaVerifyingKey;
 use p256::ecdsa::signature::Signer;
 use p256::ecdsa::signature::Verifier;
-use rsa::RsaPrivateKey;
-use rsa::RsaPublicKey;
+use rsa::PrivateKey;
+use rsa::PublicKey;
 use sha3::Digest as _;
 use sha3::Sha3_512;
 use zeroize::Zeroize;
@@ -102,7 +102,7 @@ pub fn aes_256_gcm_decrypt(
 
 /// Encrypt a 32-byte session key using an RSA public key with OAEP (SHA-256).
 pub fn rsa_oaep_encrypt(
-    pub_key: &RsaPublicKey,
+    pub_key: &PublicKey,
     plaintext: &[u8],
 ) -> Result<Vec<u8>> {
     let padding = rsa::Oaep::<rsa::sha2::Sha256>::new();
@@ -114,7 +114,7 @@ pub fn rsa_oaep_encrypt(
 
 /// Decrypt an RSA-OAEP ciphertext using an RSA private key.
 pub fn rsa_oaep_decrypt(
-    priv_key: &RsaPrivateKey,
+    priv_key: &PrivateKey,
     ciphertext: &[u8],
 ) -> Result<Zeroizing<Vec<u8>>> {
     let padding = rsa::Oaep::<rsa::sha2::Sha256>::new();
@@ -247,7 +247,7 @@ pub fn pkcs1v15_pad_sha3_512(
 
 /// Sign a SHA3-512 digest using an RSA private key with PKCS#1 v1.5 padding.
 pub fn rsa_sign_sha3_512(
-    priv_key: &RsaPrivateKey,
+    priv_key: &PrivateKey,
     digest_sha3_512: &[u8; 64],
 ) -> Result<Vec<u8>> {
     let scheme = rsa::Pkcs1v15Sign {
@@ -261,7 +261,7 @@ pub fn rsa_sign_sha3_512(
 
 /// Verify an RSA PKCS#1 v1.5 signature against a SHA3-512 digest (RSAVP1).
 pub fn rsa_verify_sha3_512(
-    pub_key: &RsaPublicKey,
+    pub_key: &PublicKey,
     digest_sha3_512: &[u8; 64],
     signature_bytes: &[u8],
 ) -> Result<()> {
@@ -418,12 +418,12 @@ pub fn p256_ecdsa_verify(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rsa::RsaPrivateKey;
+    use rsa::PrivateKey;
 
     #[test]
     fn test_rsa_sha3_512_sign_and_verify() {
         let mut rng = rand::rng();
-        let priv_key = RsaPrivateKey::new(&mut rng, 2048).expect("failed to generate RSA-2048 key");
+        let priv_key = PrivateKey::new(&mut rng, 2048).expect("failed to generate RSA-2048 key");
         let pub_key = priv_key.to_public_key();
 
         let data = b"Apich Cargo Slide SHA3-512 hardware verification test";

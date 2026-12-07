@@ -99,8 +99,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if let Some(ref file_path) = args.file {
         if file_path.exists() {
+            let resolved = if file_path.is_dir() {
+                slide_core::compiler::resolve_presentation_target(file_path)?
+            } else {
+                file_path.clone()
+            };
             play_presentation_file(
-                file_path,
+                &resolved,
                 &args.animation,
                 args.fullscreen,
                 hud_theme,
@@ -150,7 +155,7 @@ fn run_launcher_gui(
 
 /// Load and play any presentation format (.slide package, .typ source, or deck.json)
 pub fn play_presentation_file(
-    path: &Path,
+    raw_path: &Path,
     animation: &str,
     fullscreen: bool,
     hud_theme: Option<HudTheme>,
@@ -158,6 +163,13 @@ pub fn play_presentation_file(
     pin: Option<&str>,
     passphrase: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let resolved_owned;
+    let path = if raw_path.is_dir() {
+        resolved_owned = slide_core::compiler::resolve_presentation_target(raw_path)?;
+        resolved_owned.as_path()
+    } else {
+        raw_path
+    };
     save_recent_viewer_file(path);
     let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("");
 
@@ -555,21 +567,50 @@ pub fn scan_local_presentations() -> Vec<SlideFileEntry> {
             }
         }
 
-        // Also check if `slides.typ` or other presentation typst files exist in current directory
-        for typ_name in &["slides.typ", "main.typ", "presentation.typ"] {
-            let typ_candidate = cwd.join(typ_name);
-            if typ_candidate.exists() && !entries.iter().any(|e| e.path == typ_candidate) {
+        // Also check presentation Typst entrypoints in current directory (smart multi-file detection)
+        let mut typ_candidates: Vec<PathBuf> = [
+            "slides.typ",
+            "main.typ",
+            "presentation.typ",
+            "index.typ",
+            "deck.typ",
+        ]
+        .iter()
+        .map(|n| cwd.join(n))
+        .filter(|p| p.is_file())
+        .collect();
+        if typ_candidates.is_empty()
+            && let Ok(ep) = slide_core::modules::resolve_presentation_entrypoint(&cwd)
+            && ep.extension().and_then(|e| e.to_str()) == Some("typ")
+        {
+            typ_candidates.push(ep);
+        }
+        for typ_candidate in typ_candidates {
+            if !entries.iter().any(|e| e.path == typ_candidate) {
+                let typ_name = typ_candidate
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("slides.typ")
+                    .to_string();
+                let mod_count = slide_core::modules::ModuleGraph::discover(&typ_candidate)
+                    .modules
+                    .len();
                 let size = std::fs::metadata(&typ_candidate)
                     .map(|m| m.len())
                     .unwrap_or(0);
                 let size_str = format!("{:.1} KB", size as f64 / 1024.0);
                 let p_str = typ_candidate.to_string_lossy().to_string();
                 let is_favorite = favorites.contains(&p_str);
+                let title = if mod_count > 0 {
+                    format!("Local Typst Slides ({typ_name} · +{mod_count} modules)")
+                } else {
+                    format!("Local Typst Slides ({typ_name})")
+                };
                 entries.push(SlideFileEntry {
-                    name: (*typ_name).to_string(),
+                    name: typ_name,
                     path: typ_candidate,
                     size_str,
-                    title: format!("Local Typst Slides ({})", typ_name),
+                    title,
                     slides_count: 0,
                     is_slide_pkg: false,
                     is_favorite,

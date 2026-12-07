@@ -2,10 +2,13 @@
 //!
 //! Provides true in-place editing on 16:9 canvas slides, with zero-wildcard official Typst AST.
 
+pub mod block_renderers;
 pub mod block_view;
 pub mod complex_modal;
+pub mod rich_text;
 pub mod slide_canvas;
 pub mod transition_modal;
+pub mod vector_stage;
 
 pub use block_view::FormatAction;
 pub use block_view::InsertBlockKind;

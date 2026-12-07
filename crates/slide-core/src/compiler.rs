@@ -51,93 +51,22 @@ pub fn get_render_cache_dir(typ_file: &Path) -> PathBuf {
 
 /// Resolve a requested slide presentation file, or intelligently auto-detect available candidates in current directory.
 pub fn resolve_presentation_target(requested: &Path) -> Result<PathBuf> {
-    if requested.is_file() {
-        return Ok(requested.to_path_buf());
+    if requested.exists() {
+        return crate::modules::resolve_presentation_entrypoint(requested);
     }
 
-    let dir = if requested.is_dir() {
-        requested
-    } else {
-        requested
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."))
-    };
+    let dir = requested
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
 
-    // Check if preferred standard presentation entrypoints exist in dir
-    for preferred in [
-        "slides.typ",
-        "presentation.typ",
-        "slides.slide",
-        "presentation.slide",
-    ] {
-        let p = dir.join(preferred);
-        if p.is_file() {
-            return Ok(p);
-        }
-    }
-
-    let mut candidates = Vec::new();
-
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_file() {
-                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                // Exclude macro / support typst files
-                if name == "theme.typ" {
-                    continue;
-                }
-                if name == "slide.typ"
-                    && let Ok(content) = std::fs::read_to_string(&p)
-                    && (content.contains("#let slide-meta")
-                        || (content.contains("#let slide(")
-                            && content.contains("#let title-slide")))
-                {
-                    continue;
-                }
-                if let Some(ext) = p.extension().and_then(|e| e.to_str())
-                    && (ext.eq_ignore_ascii_case("typ") || ext.eq_ignore_ascii_case("slide"))
-                {
-                    candidates.push(p);
-                }
-            }
-        }
-    }
-
-    candidates.sort();
-
-    match candidates.len() {
-        | 1 => {
-            let auto = candidates.remove(0);
-            crate::logger::log_event(
-                "info",
-                &format!(
-                    "[AUTO-DETECT] Default '{}' not found. Using presentation candidate: '{}'",
-                    requested.display(),
-                    auto.display()
-                ),
-                None,
-            );
-            Ok(auto)
-        },
-        | 0 => {
-            Err(SlideError::NotFound(format!(
-                "Presentation file '{}' does not exist, and no '*.typ' or '*.slide' candidates found in '{}'.\nHint: Run 'cargo slide init <name>' to create a new presentation.",
-                requested.display(),
-                dir.display()
-            )))
-        },
-        | _ => {
-            let names: Vec<String> = candidates.iter().map(|c| c.display().to_string()).collect();
-            Err(SlideError::NotFound(format!(
-                "Presentation file '{}' does not exist. Multiple candidates found: {}.\nPlease specify target explicitly, e.g. 'cargo slide run {}'",
-                requested.display(),
-                names.join(", "),
-                names.first().map(String::as_str).unwrap_or("slides.typ")
-            )))
-        },
-    }
+    crate::modules::resolve_presentation_entrypoint(dir).map_err(|_| {
+        SlideError::NotFound(format!(
+            "Presentation file '{}' does not exist, and no presentation entrypoint could be auto-detected in '{}'.\nHint: Run 'cargo slide init <name>' to create a new presentation.",
+            requested.display(),
+            dir.display()
+        ))
+    })
 }
 
 /// Compiler for Typst presentation files
@@ -301,15 +230,24 @@ impl SlideCompiler {
             let _ = std::fs::write(&theme_path, slide_theme::DEFAULT_THEME);
         }
 
-        // Preprocess any SQLite database and JSON chart queries so Typst can load cached CSV
-        preprocess_charts(typ_file, &root_dir);
+        // Discover transitive local Typst modules (#import / #include)
+        let module_graph = crate::modules::ModuleGraph::discover(typ_file);
+
+        // Preprocess any SQLite database and JSON chart queries across all modules
+        for module_file in module_graph.all_files() {
+            preprocess_charts(&module_file, &root_dir);
+        }
 
         let source_bytes = std::fs::read(typ_file).map_err(|e| {
             SlideError::Compilation(format!("Failed to read {}: {e}", typ_file.display()))
         })?;
-        let current_source_hash = compute_source_hash(&source_bytes);
         let source_str = String::from_utf8_lossy(&source_bytes);
-        let extracted_notes = extract_speaker_notes_by_slide(&source_str);
+        let current_source_hash = module_graph.combined_source_hash().map_or_else(
+            |_| compute_source_hash(&source_bytes),
+            |h| compute_source_hash(h.as_bytes()),
+        );
+        let combined_source = module_graph.combined_source_for_analysis();
+        let extracted_notes = extract_speaker_notes_by_slide(&combined_source);
 
         let cache_dir = get_render_cache_dir(typ_file);
         let canonical_path_str = typ_file
@@ -1438,7 +1376,7 @@ pub fn check_presentation_health(
         });
     }
 
-    // 4. Check source text for common Typst slide issues
+    // 4. Check source text for common Typst slide issues & missing local modules
     if !source.contains("#import \"slide.typ\"")
         && !source.contains("#import \"theme.typ\"")
         && source.contains("#slide(")
@@ -1453,6 +1391,33 @@ pub fn check_presentation_health(
                 "Add `#import \"slide.typ\": *` at the top of your document.".to_string(),
             ),
         });
+    }
+
+    if let Some(root) = project_root {
+        for rel_ref in crate::modules::extract_local_typst_refs(source) {
+            if matches!(
+                rel_ref.as_str(),
+                "slide.typ" | "theme.typ" | ".slide_macros.typ"
+            ) {
+                continue;
+            }
+            let resolved =
+                crate::modules::resolve_typst_ref(&root.join("slides.typ"), root, &rel_ref);
+            let exists_in_parent = root.parent().is_some_and(|p| {
+                crate::modules::resolve_typst_ref(&p.join("slides.typ"), p, &rel_ref).is_file()
+            });
+            if !resolved.is_file() && !exists_in_parent {
+                issues.push(PresentationHealthIssue {
+                    severity: HealthSeverity::Error,
+                    slide_index: None,
+                    message: format!("Missing referenced Typst module: \"{rel_ref}\""),
+                    suggestion: Some(format!(
+                        "Create '{}' or fix the #import/#include path.",
+                        resolved.display()
+                    )),
+                });
+            }
+        }
     }
 
     // 5. Check for consecutive duplicate slide titles

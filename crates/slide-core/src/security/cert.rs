@@ -5,7 +5,7 @@
 
 use crate::error::Result;
 use crate::error::SlideError;
-use rsa::RsaPublicKey;
+use rsa::PublicKey;
 use serde::Deserialize;
 use serde::Serialize;
 use std::fmt;
@@ -138,7 +138,7 @@ impl PivKeyAlgorithm {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PivPublicKey {
     /// RSA public key
-    Rsa(RsaPublicKey),
+    Rsa(PublicKey),
     /// NIST P-256 public key
     Ecc(p256::PublicKey),
 }
@@ -192,11 +192,10 @@ impl PivPublicKey {
 
     /// Parse public key from SubjectPublicKeyInfo DER bytes.
     pub fn from_der(der: &[u8]) -> Result<Self> {
-        if let Ok(rsa_key) = <RsaPublicKey as rsa::pkcs8::DecodePublicKey>::from_public_key_der(der)
-        {
+        if let Ok(rsa_key) = <PublicKey as rsa::pkcs8::DecodePublicKey>::from_public_key_der(der) {
             return Ok(Self::Rsa(rsa_key));
         }
-        if let Ok(rsa_key) = <RsaPublicKey as rsa::pkcs1::DecodeRsaPublicKey>::from_pkcs1_der(der) {
+        if let Ok(rsa_key) = <PublicKey as rsa::pkcs1::DecodeRsaPublicKey>::from_pkcs1_der(der) {
             return Ok(Self::Rsa(rsa_key));
         }
         if let Ok(ecc_key) =

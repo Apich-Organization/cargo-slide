@@ -38,6 +38,7 @@ pub fn view_toolbar<'a>(
     is_dirty: bool,
     mode: EditorMode,
     sidebar_visible: bool,
+    inspector_visible: bool,
     can_undo: bool,
     can_redo: bool,
     window_width: f32,
@@ -455,6 +456,19 @@ pub fn view_toolbar<'a>(
     right_bar = right_bar.push(make_tooltip(export_btn.into(), "Export (Ctrl+E)"));
     right_bar = right_bar.push(make_tooltip(present_btn.into(), "Play Presentation (F5)"));
 
+    if has_editable_source && mode == EditorMode::LivePreview {
+        let insp_label = if is_compact {
+            "Insp"
+        } else {
+            "Inspector"
+        };
+        let inspector_btn = button(text(insp_label).size(tb_font))
+            .style(move |_theme, _status| theme::subtle_button_style(theme, inspector_visible))
+            .padding(tb_pad)
+            .on_press(Message::ToggleInspector);
+        right_bar = right_bar.push(make_tooltip(inspector_btn.into(), "Toggle Inspector"));
+    }
+
     if !is_tiny {
         right_bar = right_bar.push(make_tooltip(theme_btn.into(), "Toggle Theme"));
     }
@@ -561,9 +575,6 @@ pub fn view_formatting_bar<'a>(
     if !is_narrow {
         heading_group =
             heading_group.push(make_btn("H3", Message::InsertSnippet("=== Heading 3\n")));
-        heading_group =
-            heading_group.push(make_btn("H4", Message::InsertSnippet("==== Heading 4\n")));
-        heading_group = heading_group.push(make_btn("Title Slide", Message::InsertSnippet("#title-slide(\n  title: \"Presentation Title\",\n  subtitle: \"Subtitle or Tagline\",\n  author: \"Presenter Name\",\n  date: \"2026\",\n)\n")));
     }
 
     let text_group = row![
@@ -580,6 +591,7 @@ pub fn view_formatting_bar<'a>(
     .align_y(Alignment::Center);
 
     let mut block_group = row![
+        make_btn("2-Col", Message::InsertSnippet("#grid(\n  columns: (1fr, 1fr),\n  gutter: 16pt,\n  [\n    *Left Column*\n    Content\n  ],\n  [\n    *Right Column*\n    Content\n  ],\n)\n")),
         make_btn("List", Message::InsertSnippet("- List item\n")),
         make_btn("Table", Message::InsertSnippet("#table(\n  columns: (1fr, 1fr),\n  [Header 1], [Header 2],\n  [Item 1], [Item 2],\n)\n")),
     ]
@@ -587,16 +599,15 @@ pub fn view_formatting_bar<'a>(
     .align_y(Alignment::Center);
 
     if !is_narrow {
-        block_group = block_group.push(make_btn("Box", Message::InsertSnippet("#box(stroke: 1pt + rgb(\"3b82f6\"), inset: 8pt, radius: 4pt)[\n  Box container content here.\n]\n")));
-        block_group = block_group.push(make_btn(
-            "Link",
-            Message::InsertSnippet("#link(\"https://cargo-slide.dev\")[Cargo Slide]\n"),
-        ));
         block_group = block_group.push(make_btn(
             "Chart",
             Message::InsertSnippet(
                 "#chart-bar(\n  title: \"Metrics\",\n  (\"A\", 40),\n  (\"B\", 80),\n)\n",
             ),
+        ));
+        block_group = block_group.push(make_btn(
+            "Callout",
+            Message::InsertSnippet("#callout(title: \"Note\")[\n  Key takeaway here.\n]\n"),
         ));
     }
 

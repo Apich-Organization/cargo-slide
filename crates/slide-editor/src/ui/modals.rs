@@ -308,9 +308,45 @@ pub fn view_export_modal<'a>(
         Space::new().height(0).into()
     };
 
-    // Status or feedback message
-    let status_widget: Element<'a, Message> = if let Some(msg) = status_msg {
-        text(msg).size(12).color(theme.success()).into()
+    // Status or feedback message (rendered above actions so long messages never push buttons off-screen)
+    let status_banner: Element<'a, Message> = if let Some(msg) = status_msg {
+        let lower = msg.to_ascii_lowercase();
+        let is_err = lower.contains("error") || lower.contains("fail");
+        let msg_color = if is_err {
+            theme.danger()
+        } else {
+            theme.success()
+        };
+        let border_color = if is_err {
+            theme.danger()
+        } else {
+            theme.success()
+        };
+        container(
+            scrollable(
+                text(msg)
+                    .size(12)
+                    .color(msg_color)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                    .width(Length::Fill),
+            )
+            .height(Length::Shrink),
+        )
+        .max_height(84.0)
+        .width(Length::Fill)
+        .padding([8, 10])
+        .style(move |_| {
+            container::Style {
+                background: Some(Background::Color(theme.bg_subtle())),
+                border: iced::Border {
+                    color: border_color,
+                    width: 1.0,
+                    radius: iced::border::Radius::from(6.0),
+                },
+                ..container::Style::default()
+            }
+        })
+        .into()
     } else {
         Space::new().height(0).into()
     };
@@ -326,14 +362,9 @@ pub fn view_export_modal<'a>(
         .padding([8, 20])
         .on_press(Message::ExecuteExport);
 
-    let actions = row![
-        status_widget,
-        Space::new().width(Length::Fill),
-        cancel_btn,
-        do_export_btn
-    ]
-    .spacing(10)
-    .align_y(Alignment::Center);
+    let actions = row![Space::new().width(Length::Fill), cancel_btn, do_export_btn]
+        .spacing(10)
+        .align_y(Alignment::Center);
 
     let dialog_content = column![
         title,
@@ -345,7 +376,8 @@ pub fn view_export_modal<'a>(
         path_row,
         page_options,
         extra_options,
-        Space::new().height(14),
+        status_banner,
+        Space::new().height(10),
         actions
     ]
     .spacing(8);
@@ -377,11 +409,11 @@ pub fn view_open_modal<'a>(
         .size(18)
         .color(theme.text_primary());
 
-    let subtitle = text("Open a Typst source file (.typ) or standalone Slide package (.slide)")
+    let subtitle = text("Open a Typst source (.typ), Slide package (.slide), or project directory")
         .size(13)
         .color(theme.text_muted());
 
-    let path_input = text_input("Enter path to .typ or .slide file...", input_path)
+    let path_input = text_input("Path to .typ, .slide, or project directory...", input_path)
         .on_input(Message::OpenPathChanged)
         .padding(8);
 
@@ -412,17 +444,24 @@ pub fn view_open_modal<'a>(
                 row![
                     text("•").size(11),
                     text(display_name).size(12).color(theme.accent()),
-                    text(rf).size(10).color(theme.text_muted()),
+                    text(rf)
+                        .size(10)
+                        .color(theme.text_muted())
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                        .width(Length::Fill),
                 ]
                 .spacing(6)
-                .align_y(Alignment::Center),
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
             )
+            .width(Length::Fill)
             .padding([4, 8])
             .style(move |_t, _s| theme::subtle_button_style(theme, false))
             .on_press(Message::OpenRecentFile(rf_clone));
             recents_col = recents_col.push(btn);
         }
         recents_widget = container(recents_col)
+            .width(Length::Fill)
             .padding(8)
             .style(move |_| {
                 container::Style {
@@ -434,8 +473,32 @@ pub fn view_open_modal<'a>(
             .into();
     }
 
-    let err_widget: Element<'a, Message> = if let Some(e) = error_msg {
-        text(e).size(12).color(theme.danger()).into()
+    let err_banner: Element<'a, Message> = if let Some(e) = error_msg {
+        container(
+            scrollable(
+                text(e)
+                    .size(12)
+                    .color(theme.danger())
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                    .width(Length::Fill),
+            )
+            .height(Length::Shrink),
+        )
+        .max_height(84.0)
+        .width(Length::Fill)
+        .padding([8, 10])
+        .style(move |_| {
+            container::Style {
+                background: Some(Background::Color(theme.bg_subtle())),
+                border: iced::Border {
+                    color: theme.danger(),
+                    width: 1.0,
+                    radius: iced::border::Radius::from(6.0),
+                },
+                ..container::Style::default()
+            }
+        })
+        .into()
     } else {
         Space::new().height(0).into()
     };
@@ -445,19 +508,19 @@ pub fn view_open_modal<'a>(
         .padding([8, 16])
         .on_press(Message::CloseModal);
 
-    let open_btn = button(text("Open Document").size(13))
+    let open_label = if error_msg.is_some() {
+        "Retry Open"
+    } else {
+        "Open Document"
+    };
+    let open_btn = button(text(open_label).size(13))
         .style(move |_theme, _status| theme::primary_button_style(theme))
         .padding([8, 20])
         .on_press(Message::ExecuteOpen);
 
-    let actions = row![
-        err_widget,
-        Space::new().width(Length::Fill),
-        cancel_btn,
-        open_btn
-    ]
-    .spacing(10)
-    .align_y(Alignment::Center);
+    let actions = row![Space::new().width(Length::Fill), cancel_btn, open_btn]
+        .spacing(10)
+        .align_y(Alignment::Center);
 
     let dialog_content = column![
         title,
@@ -465,7 +528,8 @@ pub fn view_open_modal<'a>(
         Space::new().height(10),
         path_row,
         recents_widget,
-        Space::new().height(10),
+        err_banner,
+        Space::new().height(8),
         actions
     ]
     .spacing(8);

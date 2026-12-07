@@ -140,6 +140,17 @@ pub fn execute(
     } else {
         let compiler = SlideCompiler::new()?;
         let deck = compiler.compile_file(target)?;
+        let module_graph = slide_core::modules::ModuleGraph::discover(target);
+        let rel_modules: Vec<String> = module_graph
+            .modules
+            .iter()
+            .map(|p| {
+                p.strip_prefix(&module_graph.root_dir)
+                    .unwrap_or(p)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
         let file_size = std::fs::metadata(target).map_or(0, |m| m.len());
 
         let total_words: usize = deck
@@ -165,6 +176,8 @@ pub fn execute(
                 "total_hotspots": total_hotspots,
                 "total_step_fragments": total_steps,
                 "file_size_bytes": file_size,
+                "module_count": rel_modules.len(),
+                "modules": rel_modules,
             });
             println!("{}", serde_json::to_string_pretty(&out)?);
             return Ok(());
@@ -177,6 +190,13 @@ pub fn execute(
         println!();
 
         println!("  Typst Source:     {}", target.display());
+        if !rel_modules.is_empty() {
+            println!(
+                "  Modules ({}):      {}",
+                rel_modules.len(),
+                rel_modules.join(", ")
+            );
+        }
         println!("  Title:            {}", deck.title);
         println!("  Slide Count:      {} slides", deck.total_slides());
         println!("  Animation:        {}", deck.default_animation);

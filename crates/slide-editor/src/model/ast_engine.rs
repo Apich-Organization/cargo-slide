@@ -252,6 +252,51 @@ impl WysiwygBlock {
         }
     }
 
+    /// Return whether this block is a multi-column 2D layout container (`#grid`, `#cols`, `#columns`, `#two-columns`)
+    #[must_use]
+    pub fn is_multi_column(&self) -> bool {
+        matches!(
+            self,
+            Self::FuncCall { callee, .. }
+                if matches!(callee.as_str(), "grid" | "cols" | "columns" | "two-columns")
+        )
+    }
+
+    /// Crisp human-readable label for stage overlays and the right-hand Inspector
+    #[must_use]
+    pub fn display_kind_label(&self) -> &'static str {
+        match self {
+            | Self::Heading { .. } => "Heading",
+            | Self::ListItem { .. } => "Bullet List",
+            | Self::EnumItem { .. } => "Numbered List",
+            | Self::TermItem { .. } => "Definition",
+            | Self::CodeBlock { .. } => "Code Block",
+            | Self::Equation { .. } => "Math",
+            | Self::Paragraph { .. } => "Paragraph",
+            | Self::ContentBlock { .. } => "Content",
+            | Self::SpeakerNote { .. } => "Speaker Note",
+            | Self::Comment { .. } => "Comment",
+            | Self::FuncCall { callee, .. } => {
+                match callee.as_str() {
+                    | "grid" => "2D Grid",
+                    | "cols" | "columns" | "two-columns" => "Columns",
+                    | "table" => "Table",
+                    | "chart" | "chart-bar" | "chart-pie" | "chart-line" | "plot" => "Chart",
+                    | "callout" | "note" | "tip" | "warning" | "info" | "alert" | "quote" => {
+                        "Callout"
+                    },
+                    | "box" | "block" | "rect" => "Box",
+                    | "video" | "audio" | "audio-player" => "Media",
+                    | "title-slide" => "Title Slide",
+                    | "badge" | "pill" => "Badge",
+                    | "link" => "Link",
+                    | _ => "Component",
+                }
+            },
+            | _ => "Directive",
+        }
+    }
+
     /// Return (badge, short_preview) for UI element chip representation
     #[must_use]
     pub fn chip_info(&self) -> (String, String) {
@@ -1012,28 +1057,10 @@ pub fn extract_v_spacing_points(gap: &str) -> Option<f32> {
 }
 
 
-/// Helper to extract string value of a named argument from an argument list or raw func call
-#[must_use]
-pub fn extract_arg_str(
-    args: &str,
-    key: &str,
-) -> Option<String> {
-    let pattern = format!("{key}:");
-    let idx = args.find(&pattern)?;
-    let after = args[idx + pattern.len()..].trim_start();
-    if let Some(stripped) = after.strip_prefix('"') {
-        let end_quote = stripped.find('"')?;
-        Some(stripped[..end_quote].to_string())
-    } else {
-        let end = after.find([',', '\n', ')']).unwrap_or(after.len());
-        let val = after[..end].trim().trim_matches('"');
-        if val.is_empty() || val == "none" {
-            None
-        } else {
-            Some(val.to_string())
-        }
-    }
-}
+pub use crate::model::typst_utils::extract_arg_str;
+pub use crate::model::typst_utils::find_balanced_closing_bracket;
+pub use crate::model::typst_utils::find_balanced_closing_paren;
+pub use crate::model::typst_utils::find_matching_paren;
 
 /// Helper to extract transition name from raw slide text
 #[must_use]
@@ -1062,28 +1089,6 @@ pub fn extract_transition_from_raw(raw: &str) -> Option<String> {
             let name = after[..end].trim().trim_matches('"');
             if !name.is_empty() && name != "none" && name != "cut" {
                 return Some(name.to_string());
-            }
-        }
-    }
-    None
-}
-
-/// Helper to find matching closing parenthesis for function calls
-#[must_use]
-pub fn find_matching_paren(s: &str) -> Option<usize> {
-    let mut depth = 0usize;
-    let mut in_quote = false;
-    for (idx, b) in s.bytes().enumerate() {
-        if b == b'"' {
-            in_quote = !in_quote;
-        } else if !in_quote {
-            if b == b'(' {
-                depth += 1;
-            } else if b == b')' {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return Some(idx);
-                }
             }
         }
     }
@@ -2597,74 +2602,6 @@ impl Default for HeaderFooterConfig {
             footer_right_custom: String::new(),
         }
     }
-}
-
-/// Find the matching closing parenthesis ')' for an opening parenthesis that preceded `s`.
-/// Handles nested parentheses, string literals, and escape sequences.
-#[must_use]
-pub fn find_balanced_closing_paren(s: &str) -> Option<usize> {
-    let mut depth: usize = 0;
-    let mut in_string = false;
-    let mut escaped = false;
-    for (i, c) in s.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if c == '\\' {
-            escaped = true;
-            continue;
-        }
-        if c == '"' {
-            in_string = !in_string;
-            continue;
-        }
-        if !in_string {
-            if c == '(' {
-                depth = depth.saturating_add(1);
-            } else if c == ')' {
-                if depth == 0 {
-                    return Some(i);
-                }
-                depth = depth.saturating_sub(1);
-            }
-        }
-    }
-    None
-}
-
-/// Find the matching closing bracket ']' for an opening bracket that preceded `s`.
-/// Handles nested brackets, string literals, and escape sequences.
-#[must_use]
-pub fn find_balanced_closing_bracket(s: &str) -> Option<usize> {
-    let mut depth: usize = 0;
-    let mut in_string = false;
-    let mut escaped = false;
-    for (i, c) in s.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if c == '\\' {
-            escaped = true;
-            continue;
-        }
-        if c == '"' {
-            in_string = !in_string;
-            continue;
-        }
-        if !in_string {
-            if c == '[' {
-                depth = depth.saturating_add(1);
-            } else if c == ']' {
-                if depth == 0 {
-                    return Some(i);
-                }
-                depth = depth.saturating_sub(1);
-            }
-        }
-    }
-    None
 }
 
 /// Extract header and footer settings from document Typst source

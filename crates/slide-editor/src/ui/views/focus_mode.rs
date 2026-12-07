@@ -279,7 +279,7 @@ pub fn view_focus_mode<'a>(
             .width(Length::Fixed(preview_w))
             .height(Length::Fixed(preview_h))
             .content_fit(iced::ContentFit::Contain)
-            .filter_method(image::FilterMethod::Nearest)
+            .filter_method(image::FilterMethod::Linear)
             .into()
     } else {
         container(
