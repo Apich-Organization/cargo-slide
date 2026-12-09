@@ -63,7 +63,7 @@ open = "5.4"
 minifb = "0.29"
 notify = "9.0"
 tempfile = "3.27"
-walkdir = "2.5"
+walkdir = "3.0"
 rodio = "0.23"
 csv = "1.4"
 rusqlite = { version = "0.43", features = ["bundled"] }
