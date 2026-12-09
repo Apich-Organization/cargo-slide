@@ -49,7 +49,7 @@ slide-player = { path = "crates/slide-player", version = "0.7.0" }
 slide-theme = { path = "crates/slide-theme", version = "0.7.0" }
 
 usvg = "0.51"
-resvg = "0.50"
+resvg = "0.51"
 tiny-skia = "0.12"
 tiny-skia-path = "0.12"
 roxmltree = "0.21"
