@@ -594,7 +594,8 @@ impl CompilerBridge {
         scale: f32,
     ) -> Result<()> {
         let opt = usvg::Options::default();
-        let tree = usvg::Tree::from_str(slide_svg, &opt)
+        let resolvers = usvg::Resolvers::default();
+        let tree = usvg::Tree::from_str(slide_svg, &opt, &resolvers)
             .map_err(|e| SlideError::Format(format!("Failed to parse SVG for PNG export: {e}")))?;
 
         let size = tree.size();
@@ -873,7 +874,8 @@ impl CompilerBridge {
         bg_color: Option<tiny_skia::Color>,
     ) -> Option<iced::widget::image::Handle> {
         let opt = usvg::Options::default();
-        let tree = usvg::Tree::from_str(svg_content, &opt).ok()?;
+        let resolvers = usvg::Resolvers::default();
+        let tree = usvg::Tree::from_str(svg_content, &opt, &resolvers).ok()?;
 
         let size = tree.size();
         let s = scale.clamp(0.2, 5.0);
@@ -901,7 +903,8 @@ impl CompilerBridge {
         target_width: f32,
     ) -> Option<iced::widget::image::Handle> {
         let opt = usvg::Options::default();
-        let tree = usvg::Tree::from_str(slide_svg, &opt).ok()?;
+        let resolvers = usvg::Resolvers::default();
+        let tree = usvg::Tree::from_str(slide_svg, &opt, &resolvers).ok()?;
 
         let size = tree.size();
         let scale = if size.width() > 0.0 {
