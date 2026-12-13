@@ -5,7 +5,8 @@ use usvg::Options;
 use usvg::Tree;
 
 pub struct SvgRenderer {
-    options: Options<'static>,
+    options: Options,
+    font_resolver: usvg::FontdbResolver,
 }
 
 impl Default for SvgRenderer {
@@ -16,10 +17,14 @@ impl Default for SvgRenderer {
 
 impl SvgRenderer {
     pub fn new() -> Self {
-        let mut opt = Options::default();
-        opt.dpi = 72.0; // Typst SVG coordinates are in 72 DPI points (pt)
-        opt.fontdb_mut().load_system_fonts();
-        Self { options: opt }
+        let opt = Options {
+            dpi: 72.0, // Typst SVG coordinates are in 72 DPI points (pt)
+            ..Options::default()
+        };
+        Self {
+            options: opt,
+            font_resolver: usvg::FontdbResolver::system(),
+        }
     }
 
     /// Render an SVG string into a `SlideSurface` with specified dimensions, maintaining aspect ratio
@@ -30,7 +35,11 @@ impl SvgRenderer {
         target_height: usize,
     ) -> Result<(SlideSurface, RenderMetrics)> {
         let sanitized_svg = slide_core::svg::sanitize_svg(svg_content);
-        let tree = Tree::from_str(&sanitized_svg, &self.options)
+        let resolvers = usvg::Resolvers {
+            font: &self.font_resolver,
+            ..usvg::Resolvers::default()
+        };
+        let tree = Tree::from_str(&sanitized_svg, &self.options, &resolvers)
             .map_err(|e| SlideError::SvgParse(format!("usvg error: {}", e)))?;
 
         let (vb_x, vb_y, vb_w, vb_h) = match slide_core::svg::parse_svg_slide(&sanitized_svg) {
