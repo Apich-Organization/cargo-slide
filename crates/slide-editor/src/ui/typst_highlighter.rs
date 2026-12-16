@@ -1,26 +1,31 @@
-//! Custom Typst Syntax Highlighter for Iced text_editor widget.
+//! Typst syntax highlighter powered by official `typst-syntax`.
 //!
-//! Powered by official `typst-syntax`, providing accurate line-by-line syntax
-//! highlighting for Typst documents, slides, commands, math, and code blocks.
+//! Provides both the legacy line-tokenizer API (used by unit tests) and a
+//! `gpui-base` `InputHighlighter` adapter so the GPUI code editor gets real
+//! syntax highlighting and line numbers.
 
-use iced::Color;
-use iced::Font;
-use iced::advanced::text::Highlighter;
-use iced::advanced::text::highlighter::Format;
-use iced::advanced::text::highlighter::{
-    self,
-};
+use gpui::FontStyle;
+use gpui::FontWeight;
+use gpui::HighlightStyle;
+use gpui::Hsla;
+use gpui::rgb;
+use gpui_component::Rope;
+use gpui_component::input::EditorState;
+use gpui_component::input::FoldRange;
+use gpui_component::input::HighlightStyleResolver;
+use gpui_component::input::InputEdit;
+use gpui_component::input::InputHighlighter;
 use std::ops::Range;
 use typst_syntax::LinkedNode;
 use typst_syntax::SyntaxKind;
 
-/// Configuration settings for the Typst syntax highlighter
+/// Configuration settings for the Typst syntax highlighter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TypstHighlightSettings {
     pub is_dark: bool,
 }
 
-/// Token classification for Typst syntax highlighting
+/// Token classification for Typst syntax highlighting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TypstTokenType {
     Heading,
@@ -37,62 +42,28 @@ pub enum TypstTokenType {
     Normal,
 }
 
-/// State-tracking syntax highlighter for Iced text editor
-pub struct TypstHighlighter {
-    _settings: TypstHighlightSettings,
-    current_line: usize,
-}
-
-impl Highlighter for TypstHighlighter {
-    type Highlight = TypstTokenType;
-    type Iterator<'a> = std::vec::IntoIter<(Range<usize>, Self::Highlight)>;
-    type Settings = TypstHighlightSettings;
-
-    fn new(settings: &Self::Settings) -> Self {
-        Self {
-            _settings: *settings,
-            current_line: 0,
-        }
-    }
-
-    fn update(
-        &mut self,
-        new_settings: &Self::Settings,
-    ) {
-        self._settings = *new_settings;
-    }
-
-    fn change_line(
-        &mut self,
-        line: usize,
-    ) {
-        self.current_line = line;
-    }
-
-    fn highlight_line(
-        &mut self,
-        line: &str,
-    ) -> Self::Iterator<'_> {
-        let tokens = tokenize_line(line);
-        tokens.into_iter()
-    }
-
-    fn current_line(&self) -> usize {
-        self.current_line
-    }
-}
-
-/// Tokenize a single line of Typst text using `typst_syntax`
+/// Tokenize a single line of Typst text using `typst_syntax`.
 fn tokenize_line(line: &str) -> Vec<(Range<usize>, TypstTokenType)> {
     if line.trim().is_empty() {
         return Vec::new();
     }
-
     let root = typst_syntax::parse(line);
     let linked = LinkedNode::new(&root);
     let mut tokens = Vec::new();
-
     collect_tokens(&linked, &mut tokens);
+    tokens
+}
+
+/// Tokenize an entire document, returning byte ranges relative to the source.
+fn tokenize_source(source: &str) -> Vec<(Range<usize>, TypstTokenType)> {
+    if source.trim().is_empty() {
+        return Vec::new();
+    }
+    let root = typst_syntax::parse(source);
+    let linked = LinkedNode::new(&root);
+    let mut tokens = Vec::new();
+    collect_tokens(&linked, &mut tokens);
+    tokens.sort_by_key(|(range, _)| range.start);
     tokens
 }
 
@@ -102,20 +73,17 @@ fn collect_tokens(
 ) {
     let kind = node.kind();
     let range = node.range();
-
     if let Some(token_type) = classify_syntax_kind(kind, node) {
         if range.start < range.end {
             tokens.push((range, token_type));
         }
         return;
     }
-
     for child in node.children() {
         collect_tokens(&child, tokens);
     }
 }
 
-/// Classify a syntax node into highlighting token
 fn classify_syntax_kind(
     kind: SyntaxKind,
     node: &LinkedNode,
@@ -172,28 +140,303 @@ fn classify_syntax_kind(
     }
 }
 
-/// Convert a syntax token into an Iced formatting format
-pub fn to_typst_format(
-    token: &TypstTokenType,
-    _theme: &iced::Theme,
-) -> highlighter::Format<Font> {
-    let color = match token {
-        | TypstTokenType::Heading => Color::from_rgb(0.28, 0.60, 1.0),
-        | TypstTokenType::Command => Color::from_rgb(0.75, 0.45, 0.98),
-        | TypstTokenType::Keyword => Color::from_rgb(0.88, 0.38, 0.80),
-        | TypstTokenType::Function => Color::from_rgb(0.35, 0.72, 0.98),
-        | TypstTokenType::Math => Color::from_rgb(0.96, 0.72, 0.22),
-        | TypstTokenType::ListMarker => Color::from_rgb(0.96, 0.54, 0.22),
-        | TypstTokenType::String => Color::from_rgb(0.38, 0.82, 0.48),
-        | TypstTokenType::Comment => Color::from_rgb(0.50, 0.56, 0.66),
-        | TypstTokenType::RawCode => Color::from_rgb(0.38, 0.85, 0.78),
-        | TypstTokenType::Number => Color::from_rgb(0.96, 0.60, 0.40),
-        | TypstTokenType::Punctuation => Color::from_rgb(0.65, 0.70, 0.82),
-        | TypstTokenType::Normal => Color::from_rgb(0.85, 0.88, 0.94),
-    };
+/// Line-oriented highlighter retained for the standalone tokenizer tests.
+pub struct TypstHighlighter {
+    settings: TypstHighlightSettings,
+    current_line: usize,
+}
 
-    Format {
-        color: Some(color),
-        font: None,
+impl TypstHighlighter {
+    #[must_use]
+    pub fn new(settings: &TypstHighlightSettings) -> Self {
+        Self {
+            settings: *settings,
+            current_line: 0,
+        }
     }
+
+    pub fn update(
+        &mut self,
+        new_settings: &TypstHighlightSettings,
+    ) {
+        self.settings = *new_settings;
+    }
+
+    pub fn change_line(
+        &mut self,
+        line: usize,
+    ) {
+        self.current_line = line;
+    }
+
+    #[must_use]
+    pub fn highlight_line(
+        &mut self,
+        line: &str,
+    ) -> std::vec::IntoIter<(Range<usize>, TypstTokenType)> {
+        tokenize_line(line).into_iter()
+    }
+
+    #[must_use]
+    pub fn current_line(&self) -> usize {
+        self.current_line
+    }
+
+    #[must_use]
+    pub fn settings(&self) -> TypstHighlightSettings {
+        self.settings
+    }
+}
+
+/// Resolve the display style for a token type in the requested theme.
+#[must_use]
+pub fn token_style(
+    token: TypstTokenType,
+    is_dark: bool,
+) -> HighlightStyle {
+    let (color, weight, style): (Hsla, Option<FontWeight>, Option<FontStyle>) = match token {
+        | TypstTokenType::Heading => {
+            (
+                if is_dark {
+                    rgb(0x60a5fa).into()
+                } else {
+                    rgb(0x2563eb).into()
+                },
+                Some(FontWeight::BOLD),
+                None,
+            )
+        },
+        | TypstTokenType::Command => {
+            (
+                if is_dark {
+                    rgb(0xc084fc).into()
+                } else {
+                    rgb(0x7c3aed).into()
+                },
+                None,
+                None,
+            )
+        },
+        | TypstTokenType::Keyword => {
+            (
+                if is_dark {
+                    rgb(0xf472b6).into()
+                } else {
+                    rgb(0xdb2777).into()
+                },
+                Some(FontWeight::MEDIUM),
+                None,
+            )
+        },
+        | TypstTokenType::Function => {
+            (
+                if is_dark {
+                    rgb(0x38bdf8).into()
+                } else {
+                    rgb(0x0284c7).into()
+                },
+                None,
+                None,
+            )
+        },
+        | TypstTokenType::Math => {
+            (
+                if is_dark {
+                    rgb(0xfacc15).into()
+                } else {
+                    rgb(0xb45309).into()
+                },
+                None,
+                Some(FontStyle::Italic),
+            )
+        },
+        | TypstTokenType::ListMarker => {
+            (
+                if is_dark {
+                    rgb(0xfb923c).into()
+                } else {
+                    rgb(0xea580c).into()
+                },
+                None,
+                None,
+            )
+        },
+        | TypstTokenType::String => {
+            (
+                if is_dark {
+                    rgb(0x4ade80).into()
+                } else {
+                    rgb(0x16a34a).into()
+                },
+                None,
+                None,
+            )
+        },
+        | TypstTokenType::Comment => {
+            (
+                if is_dark {
+                    rgb(0x64748b).into()
+                } else {
+                    rgb(0x94a3b8).into()
+                },
+                None,
+                Some(FontStyle::Italic),
+            )
+        },
+        | TypstTokenType::RawCode => {
+            (
+                if is_dark {
+                    rgb(0x2dd4bf).into()
+                } else {
+                    rgb(0x0d9488).into()
+                },
+                None,
+                None,
+            )
+        },
+        | TypstTokenType::Number => {
+            (
+                if is_dark {
+                    rgb(0xfb923c).into()
+                } else {
+                    rgb(0xc2410c).into()
+                },
+                None,
+                None,
+            )
+        },
+        | TypstTokenType::Punctuation => {
+            (
+                if is_dark {
+                    rgb(0x94a3b8).into()
+                } else {
+                    rgb(0x64748b).into()
+                },
+                None,
+                None,
+            )
+        },
+        | TypstTokenType::Normal => {
+            (
+                if is_dark {
+                    rgb(0xe2e8f0).into()
+                } else {
+                    rgb(0x1e293b).into()
+                },
+                None,
+                None,
+            )
+        },
+    };
+    HighlightStyle {
+        color: Some(color),
+        font_weight: weight,
+        font_style: style,
+        ..Default::default()
+    }
+}
+
+/// `gpui-base` editor highlighter for Typst source.
+pub struct TypstInputHighlighter {
+    is_dark: bool,
+    styled: Vec<(Range<usize>, HighlightStyle)>,
+}
+
+impl TypstInputHighlighter {
+    #[must_use]
+    pub fn new(is_dark: bool) -> Self {
+        Self {
+            is_dark,
+            styled: Vec::new(),
+        }
+    }
+
+    fn rebuild(
+        &mut self,
+        source: &str,
+    ) {
+        let tokens = tokenize_source(source);
+        let mut styled: Vec<(Range<usize>, HighlightStyle)> = tokens
+            .into_iter()
+            .map(|(range, ty)| (range, token_style(ty, self.is_dark)))
+            .collect();
+        styled.sort_by_key(|(range, _)| range.start);
+        // Ensure strictly non-overlapping ranges.
+        let mut merged: Vec<(Range<usize>, HighlightStyle)> = Vec::with_capacity(styled.len());
+        for (range, style) in styled {
+            if let Some(last) = merged.last() {
+                if range.start < last.0.end {
+                    continue;
+                }
+            }
+            merged.push((range, style));
+        }
+        self.styled = merged;
+    }
+}
+
+impl InputHighlighter for TypstInputHighlighter {
+    fn language(&self) -> gpui::SharedString {
+        "typst".into()
+    }
+
+    fn update(
+        &mut self,
+        _edit: Option<InputEdit>,
+        text: &Rope,
+        _folding: bool,
+        _window: &mut gpui::Window,
+        _cx: &mut gpui::Context<EditorState>,
+    ) {
+        self.rebuild(&text.to_string());
+    }
+
+    fn styles(
+        &self,
+        range: &Range<usize>,
+        _resolver: &dyn HighlightStyleResolver,
+    ) -> Vec<(Range<usize>, HighlightStyle)> {
+        let mut out: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+        let mut cursor = range.start;
+        for (r, style) in &self.styled {
+            if r.end <= range.start {
+                continue;
+            }
+            if r.start >= range.end {
+                break;
+            }
+            let start = r.start.max(range.start);
+            let end = r.end.min(range.end);
+            if start > cursor {
+                out.push((cursor..start, HighlightStyle::default()));
+            }
+            if start < end {
+                out.push((start..end, *style));
+                cursor = end;
+            }
+        }
+        if cursor < range.end {
+            out.push((cursor..range.end, HighlightStyle::default()));
+        }
+        out
+    }
+
+    fn fold_ranges(
+        &self,
+        _text: &Rope,
+    ) -> Vec<FoldRange> {
+        Vec::new()
+    }
+}
+
+/// Build the highlighter factory used by GPUI code editors.
+#[must_use]
+pub fn typst_highlighter_factory(is_dark: bool) -> gpui_component::input::InputHighlighterFactory {
+    std::rc::Rc::new(move |language| {
+        if language.eq_ignore_ascii_case("typst") {
+            Some(Box::new(TypstInputHighlighter::new(is_dark)))
+        } else {
+            None
+        }
+    })
 }

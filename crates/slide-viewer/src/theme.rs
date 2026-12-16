@@ -1,38 +1,17 @@
-//! Modern Design System Tokens, Glassmorphism, and Theme styles for Slide Viewer launcher.
+//! Design-system palette for the Slide Viewer GPUI launcher.
 
-use iced::Background;
-use iced::Color;
-use iced::Shadow;
-use iced::Vector;
-use iced::border::Border;
-use iced::border::{
-    self,
-};
-use iced::widget::button;
-use iced::widget::container;
-use iced::widget::pick_list;
-use iced::widget::text_input;
+use gpui::Hsla;
+use gpui::rgb;
+use gpui::rgba;
+use gpui_component::Theme;
+use gpui_component::ThemeMode;
 
-// -------------------------------------------------------------------------
-// Radii Hierarchy Tokens
-// -------------------------------------------------------------------------
-
-pub const RADIUS_XS: f32 = 4.0;
-pub const RADIUS_SM: f32 = 8.0;
-pub const RADIUS_MD: f32 = 12.0;
-pub const RADIUS_LG: f32 = 16.0;
-pub const RADIUS_XL: f32 = 22.0;
-pub const RADIUS_FULL: f32 = 999.0;
-
-// -------------------------------------------------------------------------
-// ViewerTheme Definition & Palette Tokens
-// -------------------------------------------------------------------------
-
+/// Launcher color theme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ViewerTheme {
-    Light,
     #[default]
     Dark,
+    Light,
 }
 
 impl ViewerTheme {
@@ -44,437 +23,238 @@ impl ViewerTheme {
     #[must_use]
     pub const fn toggle(self) -> Self {
         match self {
-            | Self::Light => Self::Dark,
             | Self::Dark => Self::Light,
+            | Self::Light => Self::Dark,
         }
     }
 
-    /// Main canvas background
     #[must_use]
-    pub const fn bg_canvas(self) -> Color {
+    pub fn bg_canvas(self) -> Hsla {
         match self {
-            | Self::Light => Color::from_rgb(0.953, 0.961, 0.973), // #f3f5f8
-            | Self::Dark => Color::from_rgb(0.043, 0.055, 0.078),  // #0b0e14
+            | Self::Dark => rgb(0x0b0e14).into(),
+            | Self::Light => rgb(0xf3f5f8).into(),
         }
     }
 
-    /// Acrylic translucent surface background (panels, headers)
     #[must_use]
-    pub const fn bg_surface(self) -> Color {
+    pub fn bg_surface(self) -> Hsla {
         match self {
-            | Self::Light => Color::from_rgba(1.0, 1.0, 1.0, 0.92),
-            | Self::Dark => Color::from_rgba(0.078, 0.098, 0.145, 0.90), // #141925 90%
+            | Self::Dark => rgb(0x141925).into(),
+            | Self::Light => rgb(0xffffff).into(),
         }
     }
 
-    /// Card background
     #[must_use]
-    pub const fn bg_card(self) -> Color {
+    pub fn bg_card(self) -> Hsla {
         match self {
-            | Self::Light => Color::WHITE,
-            | Self::Dark => Color::from_rgb(0.094, 0.121, 0.176), // #181f2d
+            | Self::Dark => rgb(0x19202e).into(),
+            | Self::Light => rgb(0xffffff).into(),
         }
     }
 
-    /// Active / hovered card background
     #[must_use]
-    pub const fn bg_card_active(self) -> Color {
+    pub fn bg_card_active(self) -> Hsla {
         match self {
-            | Self::Light => Color::from_rgb(0.965, 0.980, 1.0), // Tinted subtle blue
-            | Self::Dark => Color::from_rgb(0.125, 0.165, 0.243), // #202a3e
+            | Self::Dark => rgb(0x232d42).into(),
+            | Self::Light => rgb(0xeef2ff).into(),
         }
     }
 
-    /// Interactive subtle background for hover states, tracks, and chips
     #[must_use]
-    pub const fn bg_subtle(self) -> Color {
+    pub fn bg_subtle(self) -> Hsla {
         match self {
-            | Self::Light => Color::from_rgb(0.925, 0.941, 0.961), // #ecf0f5
-            | Self::Dark => Color::from_rgb(0.133, 0.169, 0.235),  // #222b3c
+            | Self::Dark => rgb(0x222b3c).into(),
+            | Self::Light => rgb(0xecf0f5).into(),
         }
     }
 
-    /// Primary accent color (Sapphire / Sky blue)
     #[must_use]
-    pub const fn accent(self) -> Color {
+    pub fn accent(self) -> Hsla {
         match self {
-            | Self::Light => Color::from_rgb(0.008, 0.518, 0.780), // #0284c7
-            | Self::Dark => Color::from_rgb(0.220, 0.741, 0.973),  // #38bdf8
+            | Self::Dark => rgb(0x38bdf8).into(),
+            | Self::Light => rgb(0x0284c7).into(),
         }
     }
 
-    /// Accent hover color
     #[must_use]
-    pub const fn accent_hover(self) -> Color {
+    pub fn accent_hover(self) -> Hsla {
         match self {
-            | Self::Light => Color::from_rgb(0.012, 0.420, 0.635), // #0369a1
-            | Self::Dark => Color::from_rgb(0.447, 0.827, 0.988),  // #7dd3fc
+            | Self::Dark => rgb(0x7dd3fc).into(),
+            | Self::Light => rgb(0x0369a1).into(),
         }
     }
 
-    /// Secondary accent color (Purple / Violet)
     #[must_use]
-    pub const fn accent_purple(self) -> Color {
+    pub fn accent_purple(self) -> Hsla {
         match self {
-            | Self::Light => Color::from_rgb(0.486, 0.227, 0.929), // #7c3aed
-            | Self::Dark => Color::from_rgb(0.655, 0.482, 0.980),  // #a78bfa
+            | Self::Dark => rgb(0xa78bfa).into(),
+            | Self::Light => rgb(0x7c3aed).into(),
         }
     }
 
-    /// Emerald success color
     #[must_use]
-    pub const fn success(self) -> Color {
+    pub fn success(self) -> Hsla {
         match self {
-            | Self::Light => Color::from_rgb(0.020, 0.588, 0.412), // #059669
-            | Self::Dark => Color::from_rgb(0.204, 0.827, 0.600),  // #34d399
+            | Self::Dark => rgb(0x4ade80).into(),
+            | Self::Light => rgb(0x16a34a).into(),
         }
     }
 
-    /// Primary high-contrast text
     #[must_use]
-    pub const fn text_primary(self) -> Color {
+    pub fn warning(self) -> Hsla {
         match self {
-            | Self::Light => Color::from_rgb(0.059, 0.090, 0.165), // #0f172a
-            | Self::Dark => Color::from_rgb(0.973, 0.980, 0.988),  // #f8fafc
+            | Self::Dark => rgb(0xfbbf24).into(),
+            | Self::Light => rgb(0xd97706).into(),
         }
     }
 
-    /// Secondary muted text
     #[must_use]
-    pub const fn text_secondary(self) -> Color {
+    pub fn text_primary(self) -> Hsla {
         match self {
-            | Self::Light => Color::from_rgb(0.392, 0.447, 0.537), // #64748b
-            | Self::Dark => Color::from_rgb(0.580, 0.639, 0.722),  // #94a3b8
+            | Self::Dark => rgb(0xf8fafc).into(),
+            | Self::Light => rgb(0x0f172a).into(),
         }
     }
 
-    /// Subtle border
     #[must_use]
-    pub const fn border_color(self) -> Color {
+    pub fn text_secondary(self) -> Hsla {
         match self {
-            | Self::Light => Color::from_rgba(0.059, 0.090, 0.165, 0.18),
-            | Self::Dark => Color::from_rgba(1.0, 1.0, 1.0, 0.18),
+            | Self::Dark => rgb(0x94a3b8).into(),
+            | Self::Light => rgb(0x475569).into(),
         }
     }
 
-    /// Active / focus border
     #[must_use]
-    pub const fn border_active(self) -> Color {
+    pub fn text_muted(self) -> Hsla {
         match self {
-            | Self::Light => Color::from_rgb(0.008, 0.518, 0.780),
-            | Self::Dark => Color::from_rgb(0.220, 0.741, 0.973),
+            | Self::Dark => rgb(0x64748b).into(),
+            | Self::Light => rgb(0x94a3b8).into(),
+        }
+    }
+
+    #[must_use]
+    pub fn border_color(self) -> Hsla {
+        match self {
+            | Self::Dark => rgba(0xffffff24).into(),
+            | Self::Light => rgba(0x0f172a24).into(),
+        }
+    }
+
+    /// Window title bar background.
+    #[must_use]
+    pub fn titlebar_bg(self) -> Hsla {
+        match self {
+            | Self::Dark => rgb(0x0e121a).into(),
+            | Self::Light => rgb(0xf7f9fc).into(),
+        }
+    }
+
+    #[must_use]
+    pub fn border_subtle(self) -> Hsla {
+        match self {
+            | Self::Dark => rgba(0xffffff14).into(),
+            | Self::Light => rgba(0x0f172a14).into(),
+        }
+    }
+
+    #[must_use]
+    pub fn border_active(self) -> Hsla {
+        match self {
+            | Self::Dark => rgb(0x38bdf8).into(),
+            | Self::Light => rgb(0x0284c7).into(),
+        }
+    }
+
+    #[must_use]
+    pub fn accent_soft(self) -> Hsla {
+        match self {
+            | Self::Dark => rgba(0x38bdf826).into(),
+            | Self::Light => rgba(0x0284c71f).into(),
+        }
+    }
+
+    #[must_use]
+    pub fn backdrop(self) -> Hsla {
+        match self {
+            | Self::Dark => rgba(0x020617cc).into(),
+            | Self::Light => rgba(0x0f172a66).into(),
         }
     }
 }
 
-// -------------------------------------------------------------------------
-// Shadows
-// -------------------------------------------------------------------------
 
-#[must_use]
-pub fn shadow_card(theme: ViewerTheme) -> Shadow {
-    Shadow {
-        color: match theme {
-            | ViewerTheme::Light => Color::from_rgba(0.0, 0.0, 0.0, 0.06),
-            | ViewerTheme::Dark => Color::from_rgba(0.0, 0.0, 0.0, 0.35),
-        },
-        offset: Vector::new(0.0, 4.0),
-        blur_radius: 12.0,
-    }
-}
-
-#[must_use]
-pub fn shadow_active(theme: ViewerTheme) -> Shadow {
-    Shadow {
-        color: match theme {
-            | ViewerTheme::Light => Color::from_rgba(0.008, 0.518, 0.780, 0.20),
-            | ViewerTheme::Dark => Color::from_rgba(0.220, 0.741, 0.973, 0.30),
-        },
-        offset: Vector::new(0.0, 6.0),
-        blur_radius: 18.0,
-    }
-}
-
-#[must_use]
-pub fn shadow_button_primary(theme: ViewerTheme) -> Shadow {
-    Shadow {
-        color: match theme {
-            | ViewerTheme::Light => Color::from_rgba(0.008, 0.518, 0.780, 0.30),
-            | ViewerTheme::Dark => Color::from_rgba(0.220, 0.741, 0.973, 0.35),
-        },
-        offset: Vector::new(0.0, 3.0),
-        blur_radius: 8.0,
-    }
-}
-
-#[must_use]
-pub fn shadow_subtle(theme: ViewerTheme) -> Shadow {
-    Shadow {
-        color: match theme {
-            | ViewerTheme::Light => Color::from_rgba(0.0, 0.0, 0.0, 0.04),
-            | ViewerTheme::Dark => Color::from_rgba(0.0, 0.0, 0.0, 0.22),
-        },
-        offset: Vector::new(0.0, 1.0),
-        blur_radius: 3.0,
-    }
-}
-
-// -------------------------------------------------------------------------
-// Container Styles
-// -------------------------------------------------------------------------
-
-#[must_use]
-pub fn canvas_container(theme: ViewerTheme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(theme.bg_canvas())),
-        text_color: Some(theme.text_primary()),
-        ..container::Style::default()
-    }
-}
-
-#[must_use]
-pub fn header_container(theme: ViewerTheme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(theme.bg_surface())),
-        border: Border {
-            color: theme.border_color(),
-            width: 1.0,
-            radius: border::Radius::from(0.0),
-        },
-        shadow: Shadow {
-            color: match theme {
-                | ViewerTheme::Light => Color::from_rgba(0.0, 0.0, 0.0, 0.04),
-                | ViewerTheme::Dark => Color::from_rgba(0.0, 0.0, 0.0, 0.25),
-            },
-            offset: Vector::new(0.0, 2.0),
-            blur_radius: 8.0,
-        },
-        ..container::Style::default()
-    }
-}
-
-#[must_use]
-pub fn card_container(
+/// Synchronize the `gpui-component` global theme with the viewer palette so
+/// buttons, inputs, checkboxes, and scrollbars match the surrounding surface.
+pub fn sync_viewer_component_theme(
     theme: ViewerTheme,
-    is_selected: bool,
-) -> container::Style {
-    if is_selected {
-        container::Style {
-            background: Some(Background::Color(theme.bg_card_active())),
-            border: Border {
-                color: theme.border_active(),
-                width: 1.5,
-                radius: border::Radius::from(RADIUS_MD),
-            },
-            shadow: shadow_active(theme),
-            ..container::Style::default()
-        }
+    cx: &mut gpui::App,
+) {
+    Theme::change(
+        if theme.is_dark() {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        },
+        None,
+        cx,
+    );
+    let accent = theme.accent();
+    let accent_hover = theme.accent_hover();
+    let bg = theme.bg_surface();
+    let card = theme.bg_card();
+    let subtle = theme.bg_subtle();
+    let active = theme.bg_card_active();
+    let border = theme.border_color();
+    let text = theme.text_primary();
+    let secondary = theme.text_secondary();
+    let muted = theme.text_muted();
+    let accent_soft = theme.accent_soft();
+    let accent_fg: Hsla = if theme.is_dark() {
+        rgb(0x06121f).into()
     } else {
-        container::Style {
-            background: Some(Background::Color(theme.bg_card())),
-            border: Border {
-                color: theme.border_color(),
-                width: 1.0,
-                radius: border::Radius::from(RADIUS_MD),
-            },
-            shadow: shadow_card(theme),
-            ..container::Style::default()
-        }
-    }
-}
-
-#[must_use]
-pub fn sidebar_container(theme: ViewerTheme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(theme.bg_surface())),
-        border: Border {
-            color: theme.border_color(),
-            width: 1.0,
-            radius: border::Radius::from(RADIUS_LG),
-        },
-        shadow: shadow_card(theme),
-        ..container::Style::default()
-    }
-}
-
-#[must_use]
-pub fn footer_container(theme: ViewerTheme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(theme.bg_surface())),
-        border: Border {
-            color: theme.border_color(),
-            width: 1.0,
-            radius: border::Radius::from(0.0),
-        },
-        ..container::Style::default()
-    }
-}
-
-#[must_use]
-pub fn badge_container(
-    bg: Color,
-    border_color: Color,
-) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(bg)),
-        border: Border {
-            color: border_color,
-            width: 1.0,
-            radius: border::Radius::from(RADIUS_FULL),
-        },
-        ..container::Style::default()
-    }
-}
-
-#[must_use]
-pub fn modal_backdrop_style(theme: ViewerTheme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(match theme {
-            | ViewerTheme::Light => Color::from_rgba(0.08, 0.12, 0.18, 0.45),
-            | ViewerTheme::Dark => Color::from_rgba(0.02, 0.03, 0.05, 0.70),
-        })),
-        ..container::Style::default()
-    }
-}
-
-#[must_use]
-pub fn modal_dialog_style(theme: ViewerTheme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(theme.bg_card())),
-        border: Border {
-            color: theme.border_color(),
-            width: 1.0,
-            radius: border::Radius::from(RADIUS_LG),
-        },
-        shadow: shadow_card(theme),
-        ..container::Style::default()
-    }
-}
-
-// -------------------------------------------------------------------------
-// Button Styles
-// -------------------------------------------------------------------------
-
-#[must_use]
-pub fn primary_button_style(theme: ViewerTheme) -> button::Style {
-    button::Style {
-        background: Some(Background::Color(theme.accent())),
-        text_color: match theme {
-            | ViewerTheme::Light => Color::WHITE,
-            | ViewerTheme::Dark => Color::from_rgb(0.04, 0.06, 0.10),
-        },
-        border: Border {
-            color: match theme {
-                | ViewerTheme::Light => Color::from_rgb(0.005, 0.42, 0.65),
-                | ViewerTheme::Dark => Color::from_rgba(1.0, 1.0, 1.0, 0.28),
-            },
-            width: 1.0,
-            radius: border::Radius::from(RADIUS_SM),
-        },
-        shadow: shadow_button_primary(theme),
-        snap: true,
-    }
-}
-
-#[must_use]
-pub fn secondary_button_style(theme: ViewerTheme) -> button::Style {
-    button::Style {
-        background: Some(Background::Color(match theme {
-            | ViewerTheme::Light => Color::WHITE,
-            | ViewerTheme::Dark => Color::from_rgb(0.115, 0.145, 0.210),
-        })),
-        text_color: theme.text_primary(),
-        border: Border {
-            color: theme.border_color(),
-            width: 1.0,
-            radius: border::Radius::from(RADIUS_SM),
-        },
-        shadow: shadow_subtle(theme),
-        snap: true,
-    }
-}
-
-#[must_use]
-pub fn success_button_style(theme: ViewerTheme) -> button::Style {
-    button::Style {
-        background: Some(Background::Color(theme.success())),
-        text_color: Color::WHITE,
-        border: Border {
-            color: match theme {
-                | ViewerTheme::Light => Color::from_rgb(0.015, 0.48, 0.33),
-                | ViewerTheme::Dark => Color::from_rgba(1.0, 1.0, 1.0, 0.28),
-            },
-            width: 1.0,
-            radius: border::Radius::from(RADIUS_SM),
-        },
-        shadow: shadow_button_primary(theme),
-        snap: true,
-    }
-}
-
-#[must_use]
-pub fn chip_button_style(
-    theme: ViewerTheme,
-    is_active: bool,
-) -> button::Style {
-    if is_active {
-        button::Style {
-            background: Some(Background::Color(theme.bg_card_active())),
-            text_color: theme.accent(),
-            border: Border {
-                color: theme.border_active(),
-                width: 1.0,
-                radius: border::Radius::from(RADIUS_FULL),
-            },
-            shadow: Shadow::default(),
-            snap: true,
-        }
-    } else {
-        button::Style {
-            background: Some(Background::Color(theme.bg_subtle())),
-            text_color: theme.text_secondary(),
-            border: Border {
-                color: theme.border_color(),
-                width: 1.0,
-                radius: border::Radius::from(RADIUS_FULL),
-            },
-            shadow: Shadow::default(),
-            snap: true,
-        }
-    }
-}
-
-// -------------------------------------------------------------------------
-// Input & Pick List Styles
-// -------------------------------------------------------------------------
-
-#[must_use]
-pub fn search_input_style(theme: ViewerTheme) -> text_input::Style {
-    text_input::Style {
-        background: Background::Color(theme.bg_card()),
-        border: Border {
-            color: theme.border_color(),
-            width: 1.0,
-            radius: border::Radius::from(RADIUS_SM),
-        },
-        icon: theme.text_secondary(),
-        placeholder: theme.text_secondary(),
-        value: theme.text_primary(),
-        selection: theme.accent(),
-    }
-}
-
-#[must_use]
-pub fn pick_list_style(theme: ViewerTheme) -> pick_list::Style {
-    pick_list::Style {
-        text_color: theme.text_primary(),
-        placeholder_color: theme.text_secondary(),
-        handle_color: theme.text_secondary(),
-        background: Background::Color(theme.bg_card()),
-        border: Border {
-            color: theme.border_color(),
-            width: 1.0,
-            radius: border::Radius::from(RADIUS_SM),
-        },
-    }
+        rgb(0xffffff).into()
+    };
+    Theme::update(cx, |t| {
+        t.background = bg;
+        t.foreground = text;
+        t.border = border;
+        t.input = card;
+        t.muted = subtle;
+        t.muted_foreground = muted;
+        t.primary = accent;
+        t.primary_hover = accent_hover;
+        t.primary_active = accent_hover;
+        t.primary_foreground = accent_fg;
+        t.button = card;
+        t.button_hover = active;
+        t.button_active = active;
+        t.button_foreground = text;
+        t.button_primary = accent;
+        t.button_primary_hover = accent_hover;
+        t.button_primary_active = accent_hover;
+        t.button_primary_foreground = accent_fg;
+        t.button_secondary = subtle;
+        t.button_secondary_hover = active;
+        t.button_secondary_active = active;
+        t.button_secondary_foreground = text;
+        t.secondary = subtle;
+        t.secondary_hover = active;
+        t.secondary_active = active;
+        t.secondary_foreground = secondary;
+        t.accent = accent_soft;
+        t.accent_foreground = text;
+        t.ring = accent;
+        t.caret = accent;
+        t.selection = accent_soft;
+        t.title_bar = theme.titlebar_bg();
+        t.title_bar_border = theme.border_subtle();
+        t.popover = card;
+        t.popover_foreground = text;
+        t.scrollbar = subtle;
+        t.scrollbar_thumb = rgba(0x94a3b880).into();
+        t.scrollbar_thumb_hover = rgba(0x94a3b8cc).into();
+        t.radius = gpui::px(6.0);
+        t.radius_lg = gpui::px(10.0);
+        t.font_size = gpui::px(13.0);
+    });
 }

@@ -27,4 +27,5 @@ pub mod compiler_bridge;
 pub mod document;
 pub mod model;
 pub mod multi_window;
+pub mod types;
 pub mod ui;

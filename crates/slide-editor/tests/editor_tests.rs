@@ -835,8 +835,7 @@ fn test_wysiwyg_block_edit_and_vector_recompile() {
     assert_eq!(app.active_block_id.as_deref(), Some(target_id.as_str()));
 
     // Simulate editing block content
-    app.active_block_content =
-        iced::widget::text_editor::Content::with_text("= Vector Slide WYSIWYG");
+    app.active_block_content = slide_editor::ui::text::Content::with_text("= Vector Slide WYSIWYG");
     if let Some(range) = app.active_block_range.clone() {
         let _ = app
             .engine
@@ -859,7 +858,6 @@ fn test_wysiwyg_block_edit_and_vector_recompile() {
 
 #[test]
 fn test_typst_syntax_highlighter_tokenization() {
-    use iced::advanced::text::Highlighter;
     use slide_editor::ui::typst_highlighter::TypstHighlightSettings;
     use slide_editor::ui::typst_highlighter::TypstHighlighter;
     use slide_editor::ui::typst_highlighter::TypstTokenType;
@@ -951,9 +949,9 @@ fn test_wysiwyg_keystroke_stability_unparsed() {
     assert_eq!(app.active_block_id.as_deref(), Some(initial_id.as_str()));
 
     // Simulate typing keystrokes via ActiveBlockAction
-    use iced::widget::text_editor::Action;
+    use slide_editor::ui::text::Action;
     let _ = app.update(Message::ActiveBlockAction(Action::Edit(
-        iced::widget::text_editor::Edit::Insert('!'),
+        slide_editor::ui::text::Edit::Insert('!'),
     )));
 
     // Active block ID must not be wiped out or unmounted during typing
@@ -1093,32 +1091,33 @@ fn test_multi_slide_and_multi_element_in_place_editing() {
 
 #[test]
 fn test_wysiwyg_rich_text_rendering() {
-    use iced::Color;
+    use gpui::Hsla;
     use slide_editor::ui::wysiwyg::render_rich_text;
 
     let theme = AppTheme::Dark;
+    let white: Hsla = gpui::rgb(0xffffff).into();
     // 1. Bold text
-    let _el = render_rich_text("This is *bold* text", 14.0, Color::WHITE, theme);
+    let _el = render_rich_text("This is *bold* text", 14.0, white, theme);
 
     // 2. Italic text
-    let _el = render_rich_text("This is _italic_ text", 14.0, Color::WHITE, theme);
+    let _el = render_rich_text("This is _italic_ text", 14.0, white, theme);
 
     // 3. Monospace code
-    let _el = render_rich_text("Here is `let x = 42;` in code", 14.0, Color::WHITE, theme);
+    let _el = render_rich_text("Here is `let x = 42;` in code", 14.0, white, theme);
 
     // 4. Inline math
-    let _el = render_rich_text("The formula $E = m c^2$ holds", 14.0, Color::WHITE, theme);
+    let _el = render_rich_text("The formula $E = m c^2$ holds", 14.0, white, theme);
 
     // 5. Nested and combined rich text
     let _el = render_rich_text(
         "*Bold and _italic_* with `inline_code()` and $x + y$",
         14.0,
-        Color::WHITE,
+        white,
         theme,
     );
 
     // 6. Plain text fallback
-    let _el = render_rich_text("Plain text with 2 * 3 = 6", 14.0, Color::WHITE, theme);
+    let _el = render_rich_text("Plain text with 2 * 3 = 6", 14.0, white, theme);
 }
 
 #[test]
@@ -1357,9 +1356,13 @@ fn test_global_subscription_drag_and_release() {
     let _ = sub; // Verify subscription compiles and runs
 
     // Mouse move sets start
-    let _ = app.update(Message::GlobalCursorMoved(iced::Point::new(50.0, 100.0)));
+    let _ = app.update(Message::GlobalCursorMoved(slide_editor::types::Point::new(
+        50.0, 100.0,
+    )));
     // Mouse drag downwards past threshold (140.0 - 100.0 = 40.0 > 25.0)
-    let _ = app.update(Message::GlobalCursorMoved(iced::Point::new(50.0, 140.0)));
+    let _ = app.update(Message::GlobalCursorMoved(slide_editor::types::Point::new(
+        50.0, 140.0,
+    )));
 
     // Verify blocks swapped
     let swapped_blocks: Vec<_> = app.engine.slides[1]
@@ -1401,8 +1404,12 @@ fn test_global_subscription_drag_and_release() {
     });
     assert!(app.dragging_spacing.is_some());
 
-    let _ = app.update(Message::GlobalCursorMoved(iced::Point::new(50.0, 100.0)));
-    let _ = app.update(Message::GlobalCursorMoved(iced::Point::new(50.0, 120.0))); // dy = 20 > 10 -> +4pt
+    let _ = app.update(Message::GlobalCursorMoved(slide_editor::types::Point::new(
+        50.0, 100.0,
+    )));
+    let _ = app.update(Message::GlobalCursorMoved(slide_editor::types::Point::new(
+        50.0, 120.0,
+    ))); // dy = 20 > 10 -> +4pt
     assert!(app.doc.source_text.contains("#v(4pt)"));
 
     let _ = app.update(Message::GlobalButtonReleased);
@@ -3831,7 +3838,7 @@ fn test_present_unsaved_presentation_syncs_and_creates_macro_cache() {
     // Make an edit to in_place_content
     app.in_place_editing_slide = Some(0);
     app.in_place_content =
-        iced::widget::text_editor::Content::with_text("= Modified Title\n\n- Synced bullet item");
+        slide_editor::ui::text::Content::with_text("= Modified Title\n\n- Synced bullet item");
 
     // Trigger PlayPresentation
     let _ = app.update(Message::PlayPresentation);
@@ -4299,7 +4306,7 @@ After code
 
 #[test]
 fn test_callout_numbered_lists_and_nested_rendering() {
-    use iced::Color;
+    use gpui::Hsla;
     use slide_editor::ui::theme::AppTheme;
     use slide_editor::ui::wysiwyg::block_view::CalloutSegment;
     use slide_editor::ui::wysiwyg::block_view::parse_callout_data;
@@ -4336,17 +4343,17 @@ fn test_callout_numbered_lists_and_nested_rendering() {
 
     // 3. Verify render_callout_body executes cleanly without crashing on empty and rich bodies
     let _widget_empty =
-        render_callout_body("", AppTheme::Dark, Color::from_rgb(0.2, 0.6, 1.0), 1.0);
+        render_callout_body("", AppTheme::Dark, Hsla::from(gpui::rgb(0x3399ff)), 1.0);
     let _widget_plus = render_callout_body(
         callout_plus,
         AppTheme::Light,
-        Color::from_rgb(0.1, 0.7, 0.3),
+        Hsla::from(gpui::rgb(0x1ab34d)),
         1.0,
     );
     let _widget_digits = render_callout_body(
         callout_digits,
         AppTheme::Dark,
-        Color::from_rgb(0.9, 0.5, 0.1),
+        Hsla::from(gpui::rgb(0xe6801a)),
         1.2,
     );
 
@@ -4361,7 +4368,7 @@ fn test_callout_numbered_lists_and_nested_rendering() {
     let _widget_mixed = render_callout_body(
         mixed_body,
         AppTheme::Dark,
-        Color::from_rgb(0.8, 0.2, 0.2),
+        Hsla::from(gpui::rgb(0xcc3333)),
         1.0,
     );
 }
@@ -4781,16 +4788,16 @@ fn test_math_formula_extraction_and_hover_rendering() {
     // In focus mode, move cursor to line 1 (the formula line)
     app.mode = EditorMode::FocusMode;
     app.focus_slide_content
-        .perform(iced::widget::text_editor::Action::Move(
-            iced::widget::text_editor::Motion::DocumentStart,
+        .perform(slide_editor::ui::text::Action::Move(
+            slide_editor::ui::text::Motion::DocumentStart,
         ));
     app.focus_slide_content
-        .perform(iced::widget::text_editor::Action::Move(
-            iced::widget::text_editor::Motion::Down,
+        .perform(slide_editor::ui::text::Action::Move(
+            slide_editor::ui::text::Motion::Down,
         ));
 
     let _ = app.update(Message::FocusSlideEditorAction(
-        iced::widget::text_editor::Action::Move(iced::widget::text_editor::Motion::Right),
+        slide_editor::ui::text::Action::Move(slide_editor::ui::text::Motion::Right),
     ));
     assert!(
         app.active_hover_formula.is_some(),
@@ -5123,11 +5130,11 @@ fn test_floating_context_menus_and_cursor_tracking() {
     let mut app = SlideEditorApp::new(None, false);
 
     // 1. Cursor position and window size tracking
-    let cursor_pt = iced::Point::new(320.0, 210.0);
+    let cursor_pt = slide_editor::types::Point::new(320.0, 210.0);
     let _ = app.update(Message::GlobalCursorMoved(cursor_pt));
     assert_eq!(app.last_cursor_pos, Some(cursor_pt));
 
-    let new_size = iced::Size::new(1600.0, 900.0);
+    let new_size = slide_editor::types::Size::new(1600.0, 900.0);
     let _ = app.update(Message::WindowResized(new_size));
     assert_eq!(app.window_size, new_size);
 
@@ -5206,11 +5213,11 @@ fn test_responsive_window_scaling_and_proportional_layout() {
 
     // Test different screen widths: Ultrawide, Standard, Compact, and Ultra-narrow
     let test_resolutions = [
-        iced::Size::new(1920.0, 1080.0),
-        iced::Size::new(1440.0, 900.0),
-        iced::Size::new(1100.0, 700.0),
-        iced::Size::new(800.0, 600.0),
-        iced::Size::new(550.0, 450.0),
+        slide_editor::types::Size::new(1920.0, 1080.0),
+        slide_editor::types::Size::new(1440.0, 900.0),
+        slide_editor::types::Size::new(1100.0, 700.0),
+        slide_editor::types::Size::new(800.0, 600.0),
+        slide_editor::types::Size::new(550.0, 450.0),
     ];
 
     for res in test_resolutions {
@@ -5601,9 +5608,8 @@ fn test_save_commits_all_modes_and_syncs_to_source_file() {
 
     // 1. In-place editing buffer save test
     app.in_place_editing_slide = Some(0);
-    app.in_place_content = iced::widget::text_editor::Content::with_text(
-        "= InPlace Modified Title\n\n- InPlace bullet",
-    );
+    app.in_place_content =
+        slide_editor::ui::text::Content::with_text("= InPlace Modified Title\n\n- InPlace bullet");
     let _ = app.update(Message::SaveDocument);
 
     let saved_content = std::fs::read_to_string(&typ_path).expect("read saved typ");
@@ -5614,9 +5620,8 @@ fn test_save_commits_all_modes_and_syncs_to_source_file() {
 
     // 2. Focus mode buffer save test
     let _ = app.update(Message::SwitchMode(EditorMode::FocusMode));
-    app.focus_slide_content = iced::widget::text_editor::Content::with_text(
-        "= FocusMode Modified Title\n\n- Focus bullet",
-    );
+    app.focus_slide_content =
+        slide_editor::ui::text::Content::with_text("= FocusMode Modified Title\n\n- Focus bullet");
     let _ = app.update(Message::SaveDocument);
 
     let saved_content_focus = std::fs::read_to_string(&typ_path).expect("read saved typ");
@@ -5627,7 +5632,7 @@ fn test_save_commits_all_modes_and_syncs_to_source_file() {
 
     // 3. Source mode buffer save test
     let _ = app.update(Message::SwitchMode(EditorMode::SourceMode));
-    app.source_content = iced::widget::text_editor::Content::with_text(
+    app.source_content = slide_editor::ui::text::Content::with_text(
         "= SourceMode Modified Title\n\n- Source bullet\n#set text(font: \"DejaVu Sans\", size: 14pt, fill: rgb(\"1e293b\"))\n",
     );
     let _ = app.update(Message::SaveDocument);
@@ -5754,19 +5759,19 @@ fn test_inline_font_wraps_selected_text_without_styled_text_dummy() {
     // Set active block with text
     let original_block = "The user requires Cantarell font formatting for this keyword.";
     app.active_block_range = Some(0..original_block.len());
-    app.active_block_content = iced::widget::text_editor::Content::with_text(original_block);
+    app.active_block_content = slide_editor::ui::text::Content::with_text(original_block);
 
     // Simulate user selecting "Cantarell font"
     let target = "Cantarell font";
     let start_col = original_block.find(target).expect("find target");
     let end_col = start_col + target.len();
     app.active_block_content
-        .move_to(iced::advanced::text::editor::Cursor {
-            position: iced::advanced::text::editor::Position {
+        .move_to(slide_editor::ui::text::Cursor {
+            position: slide_editor::ui::text::Position {
                 line: 0,
                 column: start_col,
             },
-            selection: Some(iced::advanced::text::editor::Position {
+            selection: Some(slide_editor::ui::text::Position {
                 line: 0,
                 column: end_col,
             }),
@@ -5806,7 +5811,7 @@ fn test_inline_font_wraps_selected_text_without_styled_text_dummy() {
     );
 
     // Test case 2: No text selected, cursor inside block
-    app.active_block_content = iced::widget::text_editor::Content::with_text("Plain text block");
+    app.active_block_content = slide_editor::ui::text::Content::with_text("Plain text block");
     app.active_block_range = Some(0.."Plain text block".len());
     let _ = app.update(Message::OpenInlineFontModal);
     let _ = app.update(Message::ApplyInlineFont("Fira Code".to_string()));
@@ -5869,7 +5874,7 @@ fn test_multi_window_lifecycle_and_state_isolation() {
         let win2 = app.get_window_mut(&win2_id).expect("win2 exists");
         assert!(!win2.doc.is_dirty);
         let _ = win2.update(Message::SourceEditorAction(
-            iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(
+            slide_editor::ui::text::Action::Edit(slide_editor::ui::text::Edit::Paste(
                 std::sync::Arc::new("Extra Content".to_string()),
             )),
         ));
@@ -6047,33 +6052,27 @@ fn test_unsaved_changes_save_and_close() {
 #[test]
 fn test_multi_window_keyboard_shortcuts() {
     use slide_editor::app::handle_global_drag_event;
+    use slide_editor::types::GlobalEvent;
+    use slide_editor::types::Key;
+    use slide_editor::types::Modifiers;
+    use slide_editor::types::WindowId;
 
-    let win_id = iced::window::Id::unique();
+    let win_id = WindowId::unique();
 
     // 1. Ctrl+Shift+N -> NewWindow
-    let ctrl_shift_n = iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-        key: iced::keyboard::Key::Character("n".into()),
-        modified_key: iced::keyboard::Key::Character("N".into()),
-        physical_key: iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::KeyN),
-        location: iced::keyboard::Location::Standard,
-        modifiers: iced::keyboard::Modifiers::CTRL | iced::keyboard::Modifiers::SHIFT,
-        text: None,
-        repeat: false,
-    });
-    let msg = handle_global_drag_event(ctrl_shift_n, iced::event::Status::Ignored, win_id);
+    let ctrl_shift_n = GlobalEvent::KeyPressed {
+        key: Key::Character("n".into()),
+        modifiers: Modifiers::CTRL | Modifiers::SHIFT,
+    };
+    let msg = handle_global_drag_event(ctrl_shift_n, (), win_id);
     assert!(matches!(msg, Some(Message::NewWindow(None))));
 
     // 2. Ctrl+W -> RequestCloseWindow
-    let ctrl_w = iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-        key: iced::keyboard::Key::Character("w".into()),
-        modified_key: iced::keyboard::Key::Character("w".into()),
-        physical_key: iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::KeyW),
-        location: iced::keyboard::Location::Standard,
-        modifiers: iced::keyboard::Modifiers::CTRL,
-        text: None,
-        repeat: false,
-    });
-    let msg = handle_global_drag_event(ctrl_w, iced::event::Status::Ignored, win_id);
+    let ctrl_w = GlobalEvent::KeyPressed {
+        key: Key::Character("w".into()),
+        modifiers: Modifiers::CTRL,
+    };
+    let msg = handle_global_drag_event(ctrl_w, (), win_id);
     assert!(matches!(msg, Some(Message::RequestCloseWindow)));
 }
 
@@ -6088,11 +6087,15 @@ fn test_window_resized_event_updates_window_dimensions() {
     assert_eq!(app.window_size.width, 1280.0);
     assert_eq!(app.window_size.height, 720.0);
 
-    let _ = app.update(Message::WindowResized(iced::Size::new(960.0, 640.0)));
+    let _ = app.update(Message::WindowResized(slide_editor::types::Size::new(
+        960.0, 640.0,
+    )));
     assert_eq!(app.window_size.width, 960.0);
     assert_eq!(app.window_size.height, 640.0);
 
-    let _ = app.update(Message::WindowResized(iced::Size::new(600.0, 400.0)));
+    let _ = app.update(Message::WindowResized(slide_editor::types::Size::new(
+        600.0, 400.0,
+    )));
     assert_eq!(app.window_size.width, 600.0);
     assert_eq!(app.window_size.height, 400.0);
 
@@ -6101,7 +6104,7 @@ fn test_window_resized_event_updates_window_dimensions() {
     let win_id = multi_app.window_ids()[0];
     let _ = multi_app.update(MultiWindowMessage::WindowMessage(
         win_id,
-        Message::WindowResized(iced::Size::new(720.0, 480.0)),
+        Message::WindowResized(slide_editor::types::Size::new(720.0, 480.0)),
     ));
     let win = multi_app.get_window(&win_id).expect("window exists");
     assert_eq!(win.window_size.width, 720.0);

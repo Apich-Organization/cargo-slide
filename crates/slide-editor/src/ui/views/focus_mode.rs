@@ -1,483 +1,463 @@
+//! Focus mode: single-slide Typst editor with synchronized live preview (GPUI).
+use gpui::InteractiveElement as _;
+use gpui::StyledImage as _;
+
 use crate::app::Message;
-use crate::document::EditorDocument;
+use crate::app::SlideEditorApp;
 use crate::model::ast_engine::WysiwygBlock;
-use crate::model::ast_engine::WysiwygSlide;
-use crate::ui::theme::AppTheme;
-use crate::ui::theme::{
-    self,
-};
-use crate::ui::typst_highlighter::TypstHighlightSettings;
-use crate::ui::typst_highlighter::TypstHighlighter;
-use crate::ui::typst_highlighter::to_typst_format;
-use iced::Alignment;
-use iced::Element;
-use iced::Length;
-use iced::widget::Space;
-use iced::widget::button;
-use iced::widget::column;
-use iced::widget::container;
-use iced::widget::image;
-use iced::widget::mouse_area;
-use iced::widget::row;
-use iced::widget::stack;
-use iced::widget::text;
-use iced::widget::text_editor;
+use crate::ui::theme::RADIUS_LG;
+use crate::ui::theme::RADIUS_MD;
+use crate::ui::theme::RADIUS_SM;
+use crate::ui::theme::with_alpha;
+use crate::ui::widgets::Dispatcher;
+use crate::ui::widgets::badge;
+use crate::ui::widgets::ghost_button;
+use crate::ui::widgets::icon;
+use crate::ui::widgets::icon_button;
+use crate::ui::widgets::primary_icon_button;
+use crate::ui::widgets::section_label;
+use crate::ui::wysiwyg::block_kind_label;
+use gpui::AnyElement;
+use gpui::Entity;
+use gpui::FontWeight;
+use gpui::IntoElement;
+use gpui::ParentElement as _;
+use gpui::StatefulInteractiveElement as _;
+use gpui::Styled;
+use gpui::div;
+use gpui::img;
+use gpui::px;
+use gpui::relative;
+use gpui_component::Disableable as _;
+use gpui_component::Sizable as _;
+use gpui_component::input::Editor;
+use gpui_component::input::EditorState;
+use gpui_kit_assets::IconName;
 
-/// Render the focused slide editor view
-#[allow(clippy::too_many_arguments)]
+/// Render Focus mode.
 #[must_use]
-pub fn view_focus_mode<'a>(
-    theme: AppTheme,
-    doc: &'a EditorDocument,
-    slide_images: &'a [image::Handle],
-    active_slide: usize,
-    slide_content: &'a text_editor::Content,
-    zoom_percent: u32,
-    engine_slides: &'a [WysiwygSlide],
-    hover_formula: Option<&'a str>,
-    equation_images: &'a std::collections::HashMap<String, image::Handle>,
-) -> Element<'a, Message> {
-    let total = doc.total_slides();
-    let slide_num = active_slide.saturating_add(1);
+pub fn render_focus_mode(
+    app: &SlideEditorApp,
+    dispatch: &Dispatcher,
+    editor_state: &Entity<EditorState>,
+) -> AnyElement {
+    let theme = app.theme;
+    let total = app.doc.total_slides().max(1);
+    let idx = app.active_slide.min(total.saturating_sub(1));
+    let slide = app.engine.slides.get(idx);
+    let title = app
+        .slide_titles
+        .get(idx)
+        .cloned()
+        .unwrap_or_else(|| format!("Slide {}", idx + 1));
 
-    // Navigation bar for switching slides
-    let prev_btn = button(text("< Previous").size(12))
-        .style(move |_theme, _status| theme::subtle_button_style(theme, false))
-        .padding([4, 10])
-        .on_press_maybe(if active_slide > 0 {
-            Some(Message::SelectSlide(active_slide.saturating_sub(1)))
-        } else {
-            None
-        });
-
-    let slide_indicator = text(format!("Slide {slide_num} of {total}"))
-        .size(13)
-        .color(theme.text_primary());
-
-    let next_btn = button(text("Next >").size(12))
-        .style(move |_theme, _status| theme::subtle_button_style(theme, false))
-        .padding([4, 10])
-        .on_press_maybe(if slide_num < total {
-            Some(Message::SelectSlide(active_slide.saturating_add(1)))
-        } else {
-            None
-        });
-
-    let add_btn = button(text("+ Add Slide").size(12))
-        .style(move |_theme, _status| theme::primary_button_style(theme))
-        .padding([4, 10])
-        .on_press(Message::InsertSlide);
-
-    let delete_btn = button(text("Delete").size(12))
-        .style(move |_theme, _status| theme::danger_button_style(theme))
-        .padding([4, 8])
-        .on_press(Message::DeleteSlide(active_slide));
-
-    let nav_row = row![
-        prev_btn,
-        slide_indicator,
-        next_btn,
-        Space::new().width(Length::Fill),
-        add_btn,
-        delete_btn
-    ]
-    .spacing(12)
-    .align_y(Alignment::Center)
-    .padding([8, 16]);
-
-    let nav_container = container(nav_row).width(Length::Fill).style(move |_| {
-        container::Style {
-            background: Some(iced::Background::Color(theme.bg_surface())),
-            border: iced::border::Border {
-                color: theme.border_color(),
-                width: 1.0,
-                radius: iced::border::Radius::from(0.0),
-            },
-            ..container::Style::default()
-        }
-    });
-
-    // Left pane: Syntax-highlighted Editor for current slide
-    let editor_header = row![
-        text(format!("EDITING SLIDE {slide_num}"))
-            .size(11)
-            .color(theme.text_muted()),
-        Space::new().width(Length::Fill),
-        text("Typst Source").size(11).color(theme.text_secondary())
-    ]
-    .padding([8, 12]);
-
-    let editor = text_editor(slide_content)
-        .id(iced::widget::Id::new("focus_mode_editor"))
-        .placeholder("Slide Typst markup...")
-        .wrapping(iced::widget::text::Wrapping::Word)
-        .style(move |_theme, _status| theme::editor_style(theme))
-        .highlight_with::<TypstHighlighter>(
-            TypstHighlightSettings {
-                is_dark: theme.is_dark(),
-            },
-            to_typst_format,
+    let header = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .w_full()
+        .px(px(14.0))
+        .py(px(9.0))
+        .flex_shrink_0()
+        .border_b_1()
+        .border_color(theme.border_subtle())
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .min_w(px(0.0))
+                .child(section_label("FOCUS EDITOR", theme))
+                .child(badge(
+                    format!("{} / {}", idx + 1, total),
+                    theme.accent(),
+                    theme.accent_soft(),
+                ))
+                .child(
+                    div()
+                        .min_w(px(0.0))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text_primary())
+                        .child(title),
+                ),
         )
-        .on_action(Message::FocusSlideEditorAction);
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .flex_shrink_0()
+                .child(
+                    icon_button(
+                        "focus-prev",
+                        IconName::ChevronLeft,
+                        "Previous slide",
+                        dispatch,
+                        Message::SelectSlide(idx.saturating_sub(1)),
+                    )
+                    .disabled(idx == 0),
+                )
+                .child(
+                    icon_button(
+                        "focus-next",
+                        IconName::ChevronRight,
+                        "Next slide",
+                        dispatch,
+                        Message::SelectSlide((idx + 1).min(total.saturating_sub(1))),
+                    )
+                    .disabled(idx + 1 >= total),
+                )
+                .child(primary_icon_button(
+                    "focus-insert-slide",
+                    IconName::Plus,
+                    "Slide",
+                    dispatch,
+                    Message::InsertSlideAfterActive,
+                )),
+        );
 
-    // Live math formula hover preview card
-    let math_preview_card: Option<Element<'a, Message>> = if let Some(formula) = hover_formula {
-        let clean = formula
-            .trim()
-            .trim_start_matches('$')
-            .trim_end_matches('$')
-            .trim();
-        let eq_img = equation_images
-            .get(formula)
-            .or_else(|| equation_images.get(clean));
-
-        let header_row = row![
-            text("MATH FORMULA PREVIEW")
-                .size(10)
-                .font(iced::Font {
-                    weight: iced::font::Weight::Bold,
-                    ..iced::Font::DEFAULT
+    let editor_pane = div()
+        .flex_1()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .h_full()
+        .flex()
+        .flex_col()
+        .rounded(px(RADIUS_LG))
+        .bg(theme.bg_card())
+        .border_1()
+        .border_color(theme.border_color())
+        .overflow_hidden()
+        .child(header)
+        .child(
+            div()
+                .id("focus-editor-area")
+                .flex_1()
+                .min_h(px(0.0))
+                .overflow_hidden()
+                .p(px(6.0))
+                .on_mouse_move({
+                    let state = editor_state.clone();
+                    let d = dispatch.clone();
+                    move |event: &gpui::MouseMoveEvent, window, cx| {
+                        let formula = {
+                            let st = state.read(cx);
+                            st.hit_test(event.position)
+                                .and_then(|hit| hit.row)
+                                .and_then(|row| {
+                                    let text = st.value().to_string();
+                                    text.lines().nth(row).and_then(
+                                        crate::model::ast_engine::extract_math_formula_from_line,
+                                    )
+                                })
+                        };
+                        d.send(Message::HoverFormula(formula), window, cx);
+                    }
                 })
-                .color(theme.accent()),
-            Space::new().width(Length::Fill),
-            text(formula).size(10).color(theme.text_muted()),
-        ]
-        .align_y(Alignment::Center);
-
-        let img_element: Element<'a, Message> = if let Some(handle) = eq_img {
-            image(handle.clone())
-                .width(Length::Shrink)
-                .height(Length::Shrink)
-                .into()
-        } else {
-            text("Rendering formula...")
-                .size(11)
-                .color(theme.text_secondary())
-                .into()
-        };
-
-        let card = container(
-            column![
-                header_row,
-                container(img_element)
-                    .padding([4, 8])
-                    .align_x(Alignment::Center)
-            ]
-            .spacing(6),
-        )
-        .padding(10)
-        .style(move |_| {
-            container::Style {
-                background: Some(iced::Background::Color(theme.bg_surface())),
-                border: iced::border::Border {
-                    color: theme.accent().scale_alpha(0.7),
-                    width: 1.5,
-                    radius: iced::border::Radius::from(6.0),
-                },
-                shadow: iced::Shadow {
-                    color: iced::Color::BLACK.scale_alpha(0.35),
-                    offset: iced::Vector::new(0.0, 3.0),
-                    blur_radius: 8.0,
-                },
-                ..container::Style::default()
-            }
-        });
-
-        Some(
-            container(card)
-                .padding(iced::Padding {
-                    top: 0.0,
-                    right: 16.0,
-                    bottom: 16.0,
-                    left: 0.0,
+                .on_hover({
+                    let d = dispatch.clone();
+                    move |hovered, window, cx| {
+                        if !*hovered {
+                            d.send(Message::HoverFormula(None), window, cx);
+                        }
+                    }
                 })
-                .into(),
+                .child(
+                    Editor::new(editor_state)
+                        .h_full()
+                        .w_full()
+                        .bordered(false)
+                        .appearance(false),
+                ),
         )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px(px(14.0))
+                .py(px(7.0))
+                .flex_shrink_0()
+                .border_t_1()
+                .border_color(theme.border_subtle())
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(theme.text_muted())
+                        .child("Edit the slide's Typst source — the preview updates as you type."),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(ghost_button(
+                            "focus-jump-code",
+                            "Jump to code",
+                            dispatch,
+                            Message::JumpToCodeFromPreview,
+                        ))
+                        .child(ghost_button(
+                            "focus-open-source",
+                            "Full source",
+                            dispatch,
+                            Message::SwitchMode(crate::app::EditorMode::SourceMode),
+                        )),
+                ),
+        );
+
+    // Preview pane (fixed width, fully scrollable block list)
+    let pane_w = (app.window_size.width * 0.42).clamp(320.0, 460.0);
+    let preview_h = ((pane_w - 24.0) * 9.0 / 16.0).clamp(150.0, 280.0);
+    let mut preview_col = div()
+        .w(px(pane_w))
+        .max_w(relative(0.48))
+        .min_w(px(280.0))
+        .h_full()
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .p(px(12.0))
+        .rounded(px(RADIUS_LG))
+        .bg(theme.bg_card())
+        .border_1()
+        .border_color(theme.border_color())
+        .overflow_hidden();
+
+    preview_col = preview_col.child(
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .flex_shrink_0()
+            .child(section_label("LIVE PREVIEW", theme))
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(theme.text_muted())
+                    .child("Click a block to jump to its code"),
+            ),
+    );
+
+    if let Some(img_handle) = app.slide_images.get(idx) {
+        preview_col = preview_col.child(
+            div()
+                .w_full()
+                .h(px(preview_h))
+                .flex_shrink_0()
+                .rounded(px(RADIUS_MD))
+                .overflow_hidden()
+                .bg(gpui::rgb(0xffffff))
+                .border_1()
+                .border_color(theme.border_subtle())
+                .child(
+                    img(img_handle.to_render_image())
+                        .w_full()
+                        .h_full()
+                        .object_fit(gpui::ObjectFit::Contain),
+                ),
+        );
     } else {
-        None
-    };
-
-    let editor_pane: Element<'a, Message> = if let Some(math_hud) = math_preview_card {
-        stack![
-            container(editor)
-                .padding(iced::Padding {
-                    top: 0.0,
-                    right: 10.0,
-                    bottom: 10.0,
-                    left: 10.0
-                })
-                .width(Length::Fill)
-                .height(Length::Fill),
-            container(math_hud)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_x(Alignment::End)
-                .align_y(Alignment::End),
-        ]
-        .into()
-    } else {
-        container(editor)
-            .padding(iced::Padding {
-                top: 0.0,
-                right: 10.0,
-                bottom: 10.0,
-                left: 10.0,
-            })
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
-    };
-
-    let editor_col = column![editor_header, editor_pane]
-        .width(Length::FillPortion(1))
-        .height(Length::Fill);
-
-    // 1. Check for compiler-generated vector hotspots (#link("slide-loc:{line}")[...])
-    let current_slide_opt = doc.deck.as_ref().and_then(|d| d.slides.get(active_slide));
-
-    let mut loc_hotspots: Vec<(usize, slide_core::model::Rect)> = Vec::new();
-    let mut view_box = slide_core::model::Rect {
-        x: 0.0,
-        y: 0.0,
-        width: 841.89,
-        height: 595.28,
-    };
-
-    if let Some(slide) = current_slide_opt {
-        if slide.view_box.width > 0.0 && slide.view_box.height > 0.0 {
-            view_box = slide.view_box;
-        }
-        for hs in &slide.hotspots {
-            if let slide_core::model::Hotspot::Link { target, rect } = hs
-                && let Some(rest) = target.strip_prefix("slide-loc:")
-                && let Ok(line) = rest.parse::<usize>()
-            {
-                loc_hotspots.push((line, *rect));
-            }
-        }
+        preview_col = preview_col.child(
+            div()
+                .w_full()
+                .h(px(preview_h))
+                .flex_shrink_0()
+                .rounded(px(RADIUS_MD))
+                .bg(theme.bg_subtle())
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(11.5))
+                .text_color(theme.text_muted())
+                .child("Preview unavailable until the slide compiles"),
+        );
     }
 
-    // Right pane: Real-time SVG preview for current slide with click-to-jump navigation
-    let preview_header = row![
-        text(format!("LIVE PREVIEW (SLIDE {slide_num})"))
-            .size(11)
-            .color(theme.text_muted()),
-        Space::new().width(Length::Fill),
-        text("Vector-accurate click to jump")
-            .size(11)
-            .color(theme.accent())
-    ]
-    .padding([8, 12]);
-
-    let scale = zoom_percent as f32 / 100.0;
-    let preview_w = 640.0 * scale;
-    let preview_h = 360.0 * scale;
-
-    let preview_widget: Element<'a, Message> = if let Some(handle) = slide_images.get(active_slide)
-    {
-        image(handle.clone())
-            .width(Length::Fixed(preview_w))
-            .height(Length::Fixed(preview_h))
-            .content_fit(iced::ContentFit::Contain)
-            .filter_method(image::FilterMethod::Linear)
-            .into()
-    } else {
-        container(
-            text("Compiling slide preview...")
-                .size(13)
-                .color(theme.text_muted()),
-        )
-        .width(Length::Fixed(preview_w))
-        .height(Length::Fixed(preview_h))
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(move |_| {
-            container::Style {
-                background: Some(iced::Background::Color(theme.bg_subtle())),
-                border: iced::border::rounded(6.0),
-                ..container::Style::default()
-            }
-        })
-        .into()
-    };
-
-    let interactive_preview: Element<'a, Message> = {
-        let vb_w = view_box.width;
-        let vb_h = view_box.height;
-        let aspect = vb_w / vb_h;
-        let target_aspect = preview_w / preview_h;
-
-        let (offset_x, offset_y, ratio, actual_w, actual_h) = if aspect >= target_aspect {
-            let actual_h = preview_w / aspect;
-            let off_x = 0.0;
-            let off_y = (preview_h - actual_h) / 2.0;
-            let r = preview_w / vb_w;
-            (off_x, off_y, r, preview_w, actual_h)
+    // Hover math formula preview card
+    if let Some(formula) = app.active_hover_formula.as_deref() {
+        let mut hud = div()
+            .w_full()
+            .flex_shrink_0()
+            .rounded(px(RADIUS_MD))
+            .bg(theme.bg_elevated())
+            .border_1()
+            .border_color(with_alpha(theme.accent(), 0.55))
+            .shadow_sm()
+            .p(px(10.0))
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        icon(IconName::Sigma)
+                            .with_size(px(12.0))
+                            .text_color(theme.accent()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.accent())
+                            .child("FORMULA PREVIEW"),
+                    ),
+            );
+        if let Some(eq_img) = app.equation_images.get(formula) {
+            hud = hud.child(
+                div()
+                    .w_full()
+                    .rounded(px(8.0))
+                    .bg(theme.bg_card())
+                    .border_1()
+                    .border_color(theme.border_subtle())
+                    .p_2()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        img(eq_img.to_render_image())
+                            .max_w_full()
+                            .max_h(px(96.0))
+                            .object_fit(gpui::ObjectFit::Contain),
+                    ),
+            );
         } else {
-            let actual_w = preview_h * aspect;
-            let off_x = (preview_w - actual_w) / 2.0;
-            let off_y = 0.0;
-            let r = preview_h / vb_h;
-            (off_x, off_y, r, actual_w, preview_h)
-        };
-
-        // Base layer: preview image wrapped in mouse_area for background click fallback
-        let mut preview_stack = stack![
-            mouse_area(preview_widget)
-                .on_move(move |p: iced::Point| {
-                    let r = if actual_h > 0.0 {
-                        ((p.y - offset_y) / actual_h).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    };
-                    Message::PreviewHoverRatio(r)
-                })
-                .on_press(Message::JumpToCodeFromPreview)
-        ]
-        .width(Length::Fixed(preview_w))
-        .height(Length::Fixed(preview_h));
-
-        // Overlay layer: one button per compiler-generated hotspot rect.
-        // These rects come from #link("slide-loc:{line}") injected by instrument_source_for_focus,
-        // so their coordinates are pixel-accurate from the Typst compiler — no manual calculation.
-        if !loc_hotspots.is_empty() {
-            let slide_range_start = engine_slides
-                .get(active_slide)
-                .map(|s| s.range.start)
-                .unwrap_or(0);
-            let slide_text = doc.source_text.get(slide_range_start..).unwrap_or("");
-
-            let content_blocks: Vec<(usize, &WysiwygBlock)> = engine_slides
-                .get(active_slide)
-                .map(|s| {
-                    s.blocks
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, b)| b.is_content_element())
-                        .collect()
-                })
-                .unwrap_or_default();
-
-            for &(hs_line, ref hs_rect) in &loc_hotspots {
-                // Ignore full-slide background rects or gigantic container rects
-                if hs_rect.width >= view_box.width * 0.88
-                    && hs_rect.height >= view_box.height * 0.75
-                {
-                    continue;
-                }
-
-                // Map hotspot line number → AST block index
-                let block_idx = content_blocks.iter().find_map(|&(b_idx, block)| {
-                    let b_start = block.range().start.saturating_sub(slide_range_start);
-                    let b_end = block.range().end.saturating_sub(slide_range_start);
-                    let b_start_line = slide_text[..b_start.min(slide_text.len())]
-                        .bytes()
-                        .filter(|&b| b == b'\n')
-                        .count()
-                        + 1;
-                    let b_end_line = slide_text[..b_end.min(slide_text.len())]
-                        .bytes()
-                        .filter(|&b| b == b'\n')
-                        .count()
-                        + 1;
-                    if hs_line >= b_start_line && hs_line <= b_end_line {
-                        Some(b_idx)
-                    } else {
-                        None
-                    }
-                });
-
-                let Some(target_block_idx) = block_idx else {
-                    continue;
-                };
-
-                // Transform viewBox coordinates → screen pixel coordinates
-                let sx = (offset_x + (hs_rect.x - view_box.x) * ratio).max(offset_x);
-                let sy = (offset_y + (hs_rect.y - view_box.y) * ratio).max(offset_y);
-                let max_w = (offset_x + actual_w - sx).max(36.0);
-                let max_h = (offset_y + actual_h - sy).max(16.0);
-                let sw = (hs_rect.width * ratio).min(max_w).max(36.0);
-                let sh = (hs_rect.height * ratio).min(max_h).max(16.0);
-
-                let btn = button(Space::new().width(Length::Fill).height(Length::Fill))
-                    .width(Length::Fixed(sw))
-                    .height(Length::Fixed(sh))
-                    .style(move |_t, status| {
-                        match status {
-                            | button::Status::Hovered | button::Status::Pressed => {
-                                button::Style {
-                                    background: Some(iced::Background::Color(iced::Color {
-                                        a: 0.12,
-                                        ..theme.accent()
-                                    })),
-                                    border: iced::border::Border {
-                                        color: theme.accent().scale_alpha(0.65),
-                                        width: 1.5,
-                                        radius: iced::border::Radius::from(4.0),
-                                    },
-                                    ..button::Style::default()
-                                }
-                            },
-                            | _ => {
-                                button::Style {
-                                    background: None,
-                                    border: iced::border::Border::default(),
-                                    ..button::Style::default()
-                                }
-                            },
-                        }
-                    })
-                    .on_press(Message::JumpToFocusBlock {
-                        slide_idx: active_slide,
-                        block_idx: target_block_idx,
-                    });
-
-                let placed_btn = container(btn)
-                    .padding(iced::Padding {
-                        top: sy.max(0.0),
-                        left: sx.max(0.0),
-                        right: 0.0,
-                        bottom: 0.0,
-                    })
-                    .width(Length::Fixed(preview_w))
-                    .height(Length::Fixed(preview_h));
-
-                preview_stack = preview_stack.push(placed_btn);
-            }
+            hud = hud.child(
+                div()
+                    .font_family("monospace")
+                    .text_size(px(12.0))
+                    .text_color(theme.text_primary())
+                    .child(formula.to_string()),
+            );
         }
+        hud = hud.child(
+            div()
+                .w_full()
+                .font_family("monospace")
+                .text_size(px(10.0))
+                .line_height(relative(1.4))
+                .text_color(theme.text_secondary())
+                .child(formula.to_string()),
+        );
+        preview_col = preview_col.child(hud);
+    }
 
-        preview_stack.into()
-    };
-
-    let preview_card = container(interactive_preview)
-        .padding(8)
-        .style(move |_| theme::slide_card_style(theme, true));
-
-    let preview_container = container(preview_card)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .padding(20)
-        .style(move |_| {
-            container::Style {
-                background: Some(iced::Background::Color(theme.bg_canvas())),
-                ..container::Style::default()
+    // Block chips list (scrollable)
+    let mut block_list = div()
+        .id("focus-block-list")
+        .flex_1()
+        .min_h(px(0.0))
+        .w_full()
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .pr(px(2.0));
+    if let Some(slide) = slide {
+        for (b_idx, block) in slide.blocks.iter().enumerate() {
+            if !block.is_content_element() || matches!(block, WysiwygBlock::Comment { .. }) {
+                continue;
             }
-        });
+            let kind = block_kind_label(block);
+            let raw = block.raw().to_string();
+            let preview_text: String = raw
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("")
+                .trim()
+                .chars()
+                .take(58)
+                .collect();
+            let hover_formula = match block {
+                | WysiwygBlock::Equation { formula, .. } => Some(formula.clone()),
+                | _ => {
+                    raw.lines()
+                        .find_map(crate::model::ast_engine::extract_math_formula_from_line)
+                },
+            };
+            let d = dispatch.clone();
+            let mut row = div()
+                .id(("focus-block", b_idx))
+                .w_full()
+                .flex_shrink_0()
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .border_color(theme.border_subtle())
+                .bg(theme.bg_canvas())
+                .px(px(8.0))
+                .py(px(6.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .cursor_pointer()
+                .hover(|s| {
+                    s.border_color(with_alpha(theme.accent(), 0.5))
+                        .bg(theme.hover_bg())
+                })
+                .on_click(move |_, window, cx| {
+                    d.send(Message::JumpToBlockCode(raw.clone()), window, cx);
+                })
+                .child(badge(kind, theme.text_secondary(), theme.bg_subtle()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(11.0))
+                        .text_color(theme.text_secondary())
+                        .child(preview_text),
+                );
+            if let Some(formula) = hover_formula {
+                let d_hover = dispatch.clone();
+                row = row.on_hover(move |hovered, window, cx| {
+                    d_hover.send(
+                        Message::HoverFormula(if *hovered {
+                            Some(formula.clone())
+                        } else {
+                            None
+                        }),
+                        window,
+                        cx,
+                    );
+                });
+            }
+            block_list = block_list.child(row);
+        }
+    }
+    preview_col = preview_col.child(block_list);
 
-    let preview_col = column![preview_header, preview_container]
-        .width(Length::FillPortion(1))
-        .height(Length::Fill);
-
-    let split_row = row![
-        container(editor_col).style(move |_| theme::sidebar_container_style(theme)),
-        preview_col
-    ]
-    .width(Length::Fill)
-    .height(Length::Fill);
-
-    column![nav_container, split_row]
-        .height(Length::Fill)
-        .into()
+    div()
+        .flex_1()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .h_full()
+        .flex()
+        .flex_row()
+        .gap(px(12.0))
+        .p(px(12.0))
+        .bg(theme.bg_canvas())
+        .child(editor_pane)
+        .child(preview_col)
+        .into_any_element()
 }

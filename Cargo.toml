@@ -13,7 +13,7 @@ members = [
 default-members = ["crates/cargo-slide"]
 
 [workspace.package]
-version = "0.7.0"
+version = "0.7.1"
 edition = "2024"
 rust-version = "1.89"
 authors = [
@@ -44,9 +44,9 @@ exclude = [
 ]
 
 [workspace.dependencies]
-slide-core = { path = "crates/slide-core", version = "0.7.0" }
-slide-player = { path = "crates/slide-player", version = "0.7.0" }
-slide-theme = { path = "crates/slide-theme", version = "0.7.0" }
+slide-core = { path = "crates/slide-core", version = "0.7.1" }
+slide-player = { path = "crates/slide-player", version = "0.7.1" }
+slide-theme = { path = "crates/slide-theme", version = "0.7.1" }
 
 usvg = "0.51"
 resvg = "0.51"
@@ -57,6 +57,10 @@ svgtypes = "0.16"
 image = "0.25"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+gpui = "0.3.0"
+gpui-component = "1.0.0"
+gpui_platform = "0.3.0"
+gpui-kit-assets = "1.0.0"
 clap = { version = "4.6", features = ["derive", "cargo"] }
 thiserror = "2.0"
 open = "5.4"

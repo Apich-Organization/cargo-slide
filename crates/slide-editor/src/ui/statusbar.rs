@@ -1,385 +1,263 @@
-//! Bottom status bar with slide counter, compiler diagnostics, and document stats.
+//! Bottom status bar with slide counter, compiler status, and document stats (GPUI).
+use gpui::prelude::FluentBuilder as _;
 
 use crate::app::CompilationStatus;
 use crate::app::EditorMode;
 use crate::app::Message;
 use crate::document::DocumentFormat;
 use crate::ui::theme::AppTheme;
-use crate::ui::theme::RADIUS_FULL;
-use crate::ui::theme::RADIUS_XS;
-use crate::ui::theme::{
-    self,
-};
-use iced::Alignment;
-use iced::Background;
-use iced::Border;
-use iced::Color;
-use iced::Element;
-use iced::Length;
-use iced::Shadow;
-use iced::Vector;
-use iced::border;
-use iced::widget::Space;
-use iced::widget::button;
-use iced::widget::container;
-use iced::widget::row;
-use iced::widget::text;
+use crate::ui::widgets::Dispatcher;
+use crate::ui::widgets::badge;
+use crate::ui::widgets::icon_button;
+use gpui::AnyElement;
+use gpui::FontWeight;
+use gpui::InteractiveElement as _;
+use gpui::IntoElement;
+use gpui::ParentElement as _;
+use gpui::StatefulInteractiveElement as _;
+use gpui::Styled;
+use gpui::div;
+use gpui::px;
+use gpui::relative;
+use gpui_kit_assets::IconName;
 
-/// Render the bottom status bar with responsive layout
+/// Properties for the status bar.
+pub struct StatusBarProps<'a> {
+    pub theme: AppTheme,
+    pub active_slide: usize,
+    pub total_slides: usize,
+    pub format: DocumentFormat,
+    pub mode: EditorMode,
+    pub status: &'a CompilationStatus,
+    pub chars: usize,
+    pub words: usize,
+    pub zoom_percent: u32,
+    pub speaking_wpm: u32,
+    pub window_width: f32,
+    pub is_dirty: bool,
+}
+
+/// Render the bottom status bar.
+#[must_use]
+pub fn render_statusbar(
+    props: StatusBarProps<'_>,
+    dispatch: &Dispatcher,
+) -> AnyElement {
+    let theme = props.theme;
+    let compact = props.window_width < 900.0;
+    let muted = theme.text_muted();
+
+    let (status_color, status_text, status_detail) = match props.status {
+        | CompilationStatus::Ready => (theme.success(), "Ready", None),
+        | CompilationStatus::Compiling => (theme.warning(), "Compiling…", None),
+        | CompilationStatus::Error(diag) => {
+            (
+                theme.danger(),
+                "Compile error",
+                Some(diag.message.lines().next().unwrap_or("").to_string()),
+            )
+        },
+    };
+
+    let left = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .min_w(px(0.0))
+        .child(
+            div()
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.text_secondary())
+                .whitespace_nowrap()
+                .child(format!(
+                    "Slide {} / {}",
+                    props.active_slide + 1,
+                    props.total_slides.max(1)
+                )),
+        )
+        .when(!compact, |this| {
+            this.child(div().w(px(1.0)).h(px(12.0)).bg(theme.border_color()))
+                .child(badge(
+                    match props.format {
+                        | DocumentFormat::Typst => "Typst",
+                        | DocumentFormat::SlidePackage => "Package",
+                    },
+                    theme.text_secondary(),
+                    theme.bg_subtle(),
+                ))
+                .child(badge(
+                    match props.mode {
+                        | EditorMode::LivePreview => "Live Preview",
+                        | EditorMode::FocusMode => "Focus",
+                        | EditorMode::SourceMode => "Source",
+                    },
+                    theme.accent(),
+                    theme.accent_soft(),
+                ))
+        })
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(5.0))
+                .min_w(px(0.0))
+                .child(
+                    div()
+                        .w(px(6.0))
+                        .h(px(6.0))
+                        .rounded(px(999.0))
+                        .bg(status_color),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(status_color)
+                        .whitespace_nowrap()
+                        .child(status_text),
+                )
+                .when_some(status_detail, |this, detail| {
+                    this.child(
+                        div()
+                            .max_w(px(240.0))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(10.5))
+                            .text_color(theme.danger())
+                            .child(detail),
+                    )
+                }),
+        );
+
+    let mut right = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .flex_shrink_0()
+        .text_size(px(10.5))
+        .text_color(muted);
+
+    if !compact {
+        right = right
+            .child(format!("{} words", props.words))
+            .child(format!("{} chars", props.chars))
+            .child(div().w(px(1.0)).h(px(12.0)).bg(theme.border_color()))
+            .child(
+                div()
+                    .id("status-pace")
+                    .h(px(20.0))
+                    .px(px(7.0))
+                    .rounded(px(5.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .text_size(px(10.5))
+                    .text_color(theme.text_secondary())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.hover_bg()))
+                    .on_click({
+                        let d = dispatch.clone();
+                        move |_, window, cx| {
+                            d.send(Message::CycleSpeakingPace, window, cx);
+                        }
+                    })
+                    .child(format!("{} wpm", props.speaking_wpm)),
+            )
+            .child(div().w(px(1.0)).h(px(12.0)).bg(theme.border_color()));
+    }
+
+    right = right
+        .child(icon_button(
+            "status-zoom-out",
+            IconName::Minus,
+            "Zoom out (Ctrl+-)",
+            dispatch,
+            Message::ZoomOut,
+        ))
+        .child(
+            div()
+                .id("status-zoom-reset")
+                .h(px(20.0))
+                .px(px(6.0))
+                .rounded(px(5.0))
+                .flex()
+                .items_center()
+                .text_size(px(10.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.text_secondary())
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.hover_bg()))
+                .on_click({
+                    let d = dispatch.clone();
+                    move |_, window, cx| {
+                        d.send(Message::ResetZoom, window, cx);
+                    }
+                })
+                .child(format!("{}%", props.zoom_percent)),
+        )
+        .child(icon_button(
+            "status-zoom-in",
+            IconName::Plus,
+            "Zoom in (Ctrl+=)",
+            dispatch,
+            Message::ZoomIn,
+        ));
+
+    let _ = relative;
+    div()
+        .w_full()
+        .h(px(26.0))
+        .flex_shrink_0()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .px(px(12.0))
+        .bg(theme.bg_surface_solid())
+        .border_t_1()
+        .border_color(theme.border_subtle())
+        .child(left)
+        .child(right)
+        .into_any_element()
+}
+
+/// Compatibility wrapper for the layout smoke test.
 #[allow(clippy::too_many_arguments)]
 #[must_use]
-pub fn view_statusbar<'a>(
+pub fn view_statusbar(
     theme: AppTheme,
-    current_slide: usize,
+    active_slide: usize,
     total_slides: usize,
     format: DocumentFormat,
     mode: EditorMode,
-    status: &'a CompilationStatus,
-    char_count: usize,
-    word_count: usize,
+    status: &CompilationStatus,
+    chars: usize,
+    words: usize,
     zoom_percent: u32,
     speaking_wpm: u32,
     window_width: f32,
     is_dirty: bool,
-) -> Element<'a, Message> {
-    let is_narrow = window_width < 850.0;
-    let is_tiny = window_width < 650.0;
-    let scale = (window_width / 1280.0).clamp(0.48, 1.15);
-
-    let scale_font =
-        |base: f32, min: f32, max: f32| -> f32 { (base * scale).clamp(min, max).round() };
-    let scale_pad = |base: f32, min: f32| -> f32 { (base * scale).max(min).round() };
-    let scale_spacing = |base: f32, min: f32| -> f32 { (base * scale).max(min).round() };
-
-    let status_font = scale_font(12.0, 8.0, 13.0);
-    let sub_font = scale_font(11.0, 7.5, 12.0);
-    let badge_font = scale_font(10.0, 7.0, 11.0);
-    let btn_pad: [f32; 2] = [scale_pad(2.0, 1.0), scale_pad(6.0, 2.0)];
-
-    // Left: Slide Counter and Word/Char count
-    let slide_info = text(format!(
-        "Slide {} of {}",
-        current_slide.saturating_add(1),
-        total_slides.max(1)
-    ))
-    .size(status_font)
-    .color(theme.text_secondary());
-
-    let stats_info = text(format!("{word_count} words, {char_count} chars"))
-        .size(sub_font)
-        .color(theme.text_muted());
-
-    let safe_wpm = (speaking_wpm as f32).max(50.0);
-    let talk_mins = ((word_count as f32) / safe_wpm).max(1.0).ceil() as usize;
-    let pacing_btn = button(
-        text(format!("~{talk_mins} min ({speaking_wpm} WPM)"))
-            .size(sub_font)
-            .color(theme.accent()),
+) -> AnyElement {
+    render_statusbar(
+        StatusBarProps {
+            theme,
+            active_slide,
+            total_slides,
+            format,
+            mode,
+            status,
+            chars,
+            words,
+            zoom_percent,
+            speaking_wpm,
+            window_width,
+            is_dirty,
+        },
+        &Dispatcher::noop(),
     )
-    .padding(btn_pad)
-    .style(move |_theme, _status| theme::subtle_button_style(theme, false))
-    .on_press(Message::CycleSpeakingPace);
-
-    let health_btn = button(text("Health").size(sub_font).color(theme.text_secondary()))
-        .padding(btn_pad)
-        .style(move |_theme, _status| theme::subtle_button_style(theme, false))
-        .on_press(Message::OpenPresentationHealthModal);
-
-    let cheatsheet_btn = button(
-        text("Cheatsheet (F1)")
-            .size(sub_font)
-            .color(theme.text_secondary()),
-    )
-    .padding(btn_pad)
-    .style(move |_theme, _status| theme::subtle_button_style(theme, false))
-    .on_press(Message::OpenCheatsheetModal);
-
-    let divider_widget = move || {
-        let h = (10.0 * scale).clamp(6.0, 12.0);
-        container(
-            Space::new()
-                .width(Length::Fixed(1.0))
-                .height(Length::Fixed(h)),
-        )
-        .style(move |_| {
-            container::Style {
-                background: Some(Background::Color(theme.border_color())),
-                ..container::Style::default()
-            }
-        })
-    };
-
-    let mut left_info = row![slide_info]
-        .spacing(scale_spacing(8.0, 2.0))
-        .align_y(Alignment::Center);
-
-    if !is_tiny {
-        left_info = left_info.push(divider_widget());
-        left_info = left_info.push(stats_info);
-    }
-    if !is_narrow {
-        left_info = left_info.push(divider_widget());
-        left_info = left_info.push(pacing_btn);
-    }
-    left_info = left_info.push(health_btn);
-    left_info = left_info.push(cheatsheet_btn);
-
-    // Center: Compiler Diagnostic status indicator
-    let dot_size = (7.0 * scale).clamp(3.5, 7.0);
-    let compiler_indicator: Element<'a, Message> = match status {
-        | CompilationStatus::Ready => {
-            let dot = container(Space::new())
-                .width(Length::Fixed(dot_size))
-                .height(Length::Fixed(dot_size))
-                .style(move |_| {
-                    container::Style {
-                        background: Some(Background::Color(theme.success())),
-                        border: Border {
-                            radius: border::Radius::from(RADIUS_FULL),
-                            ..Border::default()
-                        },
-                        shadow: Shadow {
-                            color: theme.success().scale_alpha(0.55),
-                            offset: Vector::ZERO,
-                            blur_radius: 5.0,
-                        },
-                        ..container::Style::default()
-                    }
-                });
-            row![
-                dot,
-                text("Typst Ready")
-                    .size(sub_font)
-                    .color(theme.text_secondary())
-            ]
-            .spacing(scale_spacing(7.0, 2.0))
-            .align_y(Alignment::Center)
-            .into()
-        },
-        | CompilationStatus::Compiling => {
-            let dot = container(Space::new())
-                .width(Length::Fixed(dot_size))
-                .height(Length::Fixed(dot_size))
-                .style(move |_| {
-                    container::Style {
-                        background: Some(Background::Color(theme.accent())),
-                        border: Border {
-                            radius: border::Radius::from(RADIUS_FULL),
-                            ..Border::default()
-                        },
-                        shadow: Shadow {
-                            color: theme.accent().scale_alpha(0.60),
-                            offset: Vector::ZERO,
-                            blur_radius: 6.0,
-                        },
-                        ..container::Style::default()
-                    }
-                });
-            row![
-                dot,
-                text("Compiling...").size(sub_font).color(theme.accent())
-            ]
-            .spacing(scale_spacing(7.0, 2.0))
-            .align_y(Alignment::Center)
-            .into()
-        },
-        | CompilationStatus::Error(diag) => {
-            let err_summary = diag.line.map_or_else(
-                || "Typst Error (Click to view)".to_string(),
-                |l| format!("Typst Error at Line {l}"),
-            );
-
-            button(
-                row![
-                    text("!").size(sub_font).color(theme.danger()),
-                    text(err_summary).size(sub_font).color(theme.danger())
-                ]
-                .spacing(scale_spacing(5.0, 2.0))
-                .align_y(Alignment::Center),
-            )
-            .padding([scale_pad(2.0, 1.0), scale_pad(8.0, 2.0)])
-            .style(move |_theme, _status| theme::danger_button_style(theme))
-            .on_press(Message::OpenErrorDetailsDialog)
-            .into()
-        },
-    };
-
-    // Right: Zoom controls and Format & Mode info
-    let mode_str = match mode {
-        | EditorMode::LivePreview => {
-            if is_narrow {
-                "Live"
-            } else {
-                "Live Preview"
-            }
-        },
-        | EditorMode::FocusMode => {
-            if is_narrow {
-                "Focus"
-            } else {
-                "Focus Mode"
-            }
-        },
-        | EditorMode::SourceMode => {
-            if is_narrow {
-                "Src"
-            } else {
-                "Source Code"
-            }
-        },
-    };
-
-    let badge_pad = [scale_pad(2.0, 1.0), scale_pad(6.0, 2.0)];
-    let mode_badge = container(
-        text(mode_str)
-            .size(badge_font)
-            .color(theme.text_secondary()),
-    )
-    .padding(badge_pad)
-    .style(move |_| {
-        container::Style {
-            background: Some(Background::Color(theme.bg_subtle())),
-            border: border::rounded(RADIUS_XS),
-            ..container::Style::default()
-        }
-    });
-
-    let format_badge = container(
-        text(format.label())
-            .size(badge_font)
-            .color(theme.text_muted()),
-    )
-    .padding(badge_pad)
-    .style(move |_| {
-        container::Style {
-            background: Some(Background::Color(theme.bg_subtle())),
-            border: border::rounded(RADIUS_XS),
-            ..container::Style::default()
-        }
-    });
-
-    let zoom_btn_pad = [scale_pad(2.0, 1.0), scale_pad(7.0, 2.0)];
-    let zoom_out = button(text("-").size(sub_font))
-        .style(move |_theme, _status| theme::subtle_button_style(theme, false))
-        .padding(zoom_btn_pad)
-        .on_press(Message::ZoomOut);
-
-    let zoom_val = button(
-        text(format!("{zoom_percent}%"))
-            .size(sub_font)
-            .color(theme.text_secondary()),
-    )
-    .padding(btn_pad)
-    .style(move |_theme, _status| theme::subtle_button_style(theme, false))
-    .on_press(Message::ResetZoom);
-
-    let zoom_in = button(text("+").size(sub_font))
-        .style(move |_theme, _status| theme::subtle_button_style(theme, false))
-        .padding(zoom_btn_pad)
-        .on_press(Message::ZoomIn);
-
-    let zoom_controls = row![zoom_out, zoom_val, zoom_in]
-        .spacing(scale_spacing(4.0, 1.0))
-        .align_y(Alignment::Center);
-
-    let right_divider = move || {
-        let h = (10.0 * scale).clamp(6.0, 12.0);
-        container(
-            Space::new()
-                .width(Length::Fixed(1.0))
-                .height(Length::Fixed(h)),
-        )
-        .style(move |_| {
-            container::Style {
-                background: Some(Background::Color(theme.border_color())),
-                ..container::Style::default()
-            }
-        })
-    };
-
-    let dirty_pill = if is_dirty {
-        let amber = Color::from_rgb8(245, 158, 11);
-        button(
-            row![
-                text("●").size(scale_font(9.0, 6.0, 10.0)).color(amber),
-                text("Unsaved").size(badge_font).color(amber),
-            ]
-            .spacing(scale_spacing(4.0, 1.0))
-            .align_y(Alignment::Center),
-        )
-        .padding(badge_pad)
-        .style(move |_theme, _status| {
-            button::Style {
-                background: Some(Background::Color(Color::from_rgba8(245, 158, 11, 0.12))),
-                border: Border {
-                    color: Color::from_rgba8(245, 158, 11, 0.35),
-                    width: 1.0,
-                    radius: border::Radius::from(RADIUS_XS),
-                },
-                text_color: amber,
-                ..button::Style::default()
-            }
-        })
-        .on_press(Message::SaveDocument)
-    } else {
-        let green = theme.success();
-        button(
-            row![
-                text("✓").size(badge_font).color(green),
-                text("Saved").size(badge_font).color(green),
-            ]
-            .spacing(scale_spacing(4.0, 1.0))
-            .align_y(Alignment::Center),
-        )
-        .padding(badge_pad)
-        .style(move |_theme, _status| {
-            button::Style {
-                background: Some(Background::Color(Color::from_rgba8(34, 197, 94, 0.10))),
-                border: Border {
-                    color: Color::from_rgba8(34, 197, 94, 0.25),
-                    width: 1.0,
-                    radius: border::Radius::from(RADIUS_XS),
-                },
-                text_color: green,
-                ..button::Style::default()
-            }
-        })
-    };
-
-    let mut right_info = row![]
-        .spacing(scale_spacing(8.0, 2.0))
-        .align_y(Alignment::Center);
-
-    right_info = right_info.push(dirty_pill);
-    if !is_tiny {
-        right_info = right_info.push(mode_badge);
-    }
-    if !is_narrow {
-        right_info = right_info.push(right_divider());
-        right_info = right_info.push(format_badge);
-    }
-    right_info = right_info.push(right_divider());
-    right_info = right_info.push(zoom_controls);
-
-    let row_pad_v = scale_pad(5.0, 2.0);
-    let row_pad_h = if is_narrow {
-        scale_pad(8.0, 2.0)
-    } else {
-        scale_pad(16.0, 4.0)
-    };
-
-    let main_row = row![
-        left_info,
-        Space::new().width(Length::Fill),
-        compiler_indicator,
-        Space::new().width(Length::Fill),
-        right_info
-    ]
-    .align_y(Alignment::Center)
-    .padding([row_pad_v, row_pad_h]);
-
-    container(main_row)
-        .width(Length::Fill)
-        .style(move |_| theme::statusbar_container_style(theme))
-        .into()
 }

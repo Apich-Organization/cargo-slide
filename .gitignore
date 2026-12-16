@@ -35,3 +35,10 @@ crates/slide-theme/target/
 **/*.slide
 examples/geek-presentation/dist/
 **/.slide_macros.typ
+
+# Tool / generated local files
+.workbuddy-ai/
+/slide.typ
+/theme.typ
+/.slide_macros.typ
+.*.draft.typ

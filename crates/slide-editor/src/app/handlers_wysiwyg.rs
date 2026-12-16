@@ -15,7 +15,7 @@ use crate::model::layout_ops::split_block_into_columns;
 use crate::model::layout_ops::swap_grid_columns;
 use crate::model::layout_ops::unwrap_grid_to_vertical;
 use crate::model::layout_ops::wrap_blocks_into_columns;
-use iced::Task;
+use crate::types::Task;
 
 impl SlideEditorApp {
     /// Apply a source-level transformation on a single block and trigger recompile.
@@ -70,6 +70,18 @@ impl SlideEditorApp {
             },
             | Message::ToggleInspector => {
                 self.inspector_visible = !self.inspector_visible;
+                Some(Task::none())
+            },
+            | Message::HoverFormula(formula) => {
+                if let Some(f) = formula
+                    && !self.equation_images.contains_key(f)
+                    && let Some(handle) = self
+                        .compiler
+                        .render_equation_to_image(f, self.theme.is_dark())
+                {
+                    self.equation_images.insert(f.clone(), handle);
+                }
+                self.active_hover_formula = formula.clone();
                 Some(Task::none())
             },
             | Message::HoverBlock(target) => {

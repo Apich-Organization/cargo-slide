@@ -1,2309 +1,90 @@
-//! Modals for Exporting, File Open/Save, and Compiler Error inspection.
+//! GPUI modal dialogs for the slide editor: export, open, errors, complex
+//! element editors, transitions, context menus, font selector, search/replace,
+//! header/footer, templates, presentation health, command palette, recovery,
+//! cheatsheet, mnemonic, and unsaved-changes confirmation.
+use gpui::InteractiveElement as _;
+use gpui_component::Sizable as _;
+use gpui_component::button::ButtonVariants as _;
 
+use crate::app::ActiveModal;
+use crate::app::ColorTarget;
 use crate::app::ExportFormat;
 use crate::app::ExportPageSelection;
 use crate::app::Message;
-use crate::compiler_bridge::CompilerDiagnostic;
+use crate::app::SlideEditorApp;
+use crate::model::ast_engine::WysiwygBlock;
+use crate::model::background::BackgroundColor;
+use crate::model::background::BackgroundColorField;
+use crate::model::background::BackgroundEdit;
+use crate::model::background::BackgroundKind;
+use crate::model::background::BackgroundModalState;
+use crate::model::background::BackgroundScope;
+use crate::model::background::BackgroundSpec;
+use crate::model::background::parse_stroke_typst;
 use crate::ui::theme::AppTheme;
-use crate::ui::theme::{
-    self,
-};
-use iced::Alignment;
-use iced::Background;
-use iced::Element;
-use iced::Length;
-use iced::Point;
-use iced::Size;
-use iced::widget::Space;
-use iced::widget::button;
-use iced::widget::column;
-use iced::widget::container;
-use iced::widget::mouse_area;
-use iced::widget::row;
-use iced::widget::scrollable;
-use iced::widget::stack;
-use iced::widget::text;
-use iced::widget::text_input;
-use std::path::Path;
+use crate::ui::theme::RADIUS_MD;
+use crate::ui::theme::RADIUS_SM;
+use crate::ui::widgets::Dispatcher;
+use crate::ui::widgets::badge;
+use crate::ui::widgets::chip_button;
+use crate::ui::widgets::danger_button;
+use crate::ui::widgets::ghost_button;
+use crate::ui::widgets::icon;
+use crate::ui::widgets::modal_shell;
+use crate::ui::widgets::primary_button;
+use crate::ui::widgets::secondary_button;
+use crate::ui::widgets::section_label;
+use crate::ui::widgets::text_input;
+use crate::ui::wysiwyg::complex_modal::ComplexElementModal;
+use crate::ui::wysiwyg::complex_modal::ComplexModalState;
+use crate::ui::wysiwyg::transition_modal::ELEMENT_EFFECTS;
+use crate::ui::wysiwyg::transition_modal::TRANSITIONS;
+use gpui::AnyElement;
+use gpui::App;
+use gpui::Entity;
+use gpui::Hsla;
+use gpui::IntoElement;
+use gpui::ParentElement as _;
+use gpui::StatefulInteractiveElement as _;
+use gpui::Styled;
+use gpui::Window;
+use gpui::div;
+use gpui::linear_color_stop;
+use gpui::linear_gradient;
+use gpui::prelude::FluentBuilder as _;
+use gpui::px;
+use gpui::relative;
+use gpui_component::checkbox::Checkbox;
+use gpui_component::input::InputState;
+use gpui_component::input::Textarea;
+use gpui_component::input::TextareaState;
+use gpui_kit_assets::IconName;
+use std::collections::HashMap;
 
-/// Render the Export modal dialog
-#[allow(clippy::too_many_arguments)]
-#[must_use]
-pub fn view_export_modal<'a>(
-    theme: AppTheme,
-    selected_format: ExportFormat,
-    output_path: &'a str,
-    png_scale: f32,
-    page_selection: ExportPageSelection,
-    custom_range: &'a str,
-    include_source: bool,
-    active_slide: usize,
-    total_slides: usize,
-    status_msg: Option<&'a str>,
-    export_encrypt: bool,
-    export_auth_mode: slide_core::security::AuthMode,
-    export_passphrase: &'a str,
-    export_mnemonic_words: usize,
-    export_custom_mnemonic: &'a str,
-    export_piv_pin: &'a str,
-) -> Element<'a, Message> {
-    let title = text("Export Presentation & Documents")
-        .size(18)
-        .color(theme.text_primary());
-
-    let subtitle = text("Render and export your presentation to various formats.")
-        .size(13)
-        .color(theme.text_muted());
-
-    // Format selection buttons
-    let format_btn = |fmt: ExportFormat, label: &'static str| {
-        let is_selected = selected_format == fmt;
-        button(text(label).size(12))
-            .style(move |_theme, _status| theme::subtle_button_style(theme, is_selected))
-            .padding([7, 12])
-            .on_press(Message::SelectExportFormat(fmt))
-    };
-
-    let formats_row = row![
-        format_btn(ExportFormat::Pdf, "PDF Document"),
-        format_btn(ExportFormat::Png, "PNG Images"),
-        format_btn(ExportFormat::Svg, "Vector SVG"),
-        format_btn(ExportFormat::Html, "Standalone HTML"),
-        format_btn(ExportFormat::SlidePackage, ".slide Bundle"),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
-
-    // Output path input
-    let path_label = text("Target Output File / Directory:")
-        .size(13)
-        .color(theme.text_secondary());
-    let path_input = text_input("e.g. presentation.pdf or dist/", output_path)
-        .on_input(Message::ExportPathChanged)
-        .padding(8);
-
-    let browse_btn = button(text("Browse...").size(13))
-        .style(move |_theme, _status| theme::subtle_button_style(theme, false))
-        .padding([8, 14])
-        .on_press(Message::BrowseExportPath);
-
-    let path_row = row![path_input, browse_btn]
-        .spacing(8)
-        .align_y(Alignment::Center);
-
-    // Page range selection for SVG, PNG, and HTML
-    let page_options: Element<'a, Message> = if matches!(
-        selected_format,
-        ExportFormat::Svg | ExportFormat::Png | ExportFormat::Html
-    ) {
-        let page_btn = |sel: ExportPageSelection, label: String| {
-            let is_sel = page_selection == sel;
-            button(text(label).size(12))
-                .style(move |_theme, _status| theme::subtle_button_style(theme, is_sel))
-                .padding([4, 10])
-                .on_press(Message::SelectExportPageSelection(sel))
-        };
-
-        let mut page_col = column![
-            row![
-                text("Slide Range:").size(12).color(theme.text_secondary()),
-                page_btn(
-                    ExportPageSelection::All,
-                    format!("All Slides ({})", total_slides.max(1))
-                ),
-                page_btn(
-                    ExportPageSelection::Current,
-                    format!("Current Slide ({})", active_slide + 1)
-                ),
-                page_btn(ExportPageSelection::Custom, "Custom Range".to_string()),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center)
-        ]
-        .spacing(6);
-
-        if page_selection == ExportPageSelection::Custom {
-            let custom_input = row![
-                text("Pages:").size(12).color(theme.text_muted()),
-                text_input("e.g. 1, 3-5, 8", custom_range)
-                    .on_input(Message::ExportCustomRangeChanged)
-                    .padding([4, 8])
-                    .width(Length::Fixed(160.0)),
-                text(format!("(Valid: 1..{})", total_slides.max(1)))
-                    .size(11)
-                    .color(theme.text_muted()),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center);
-            page_col = page_col.push(custom_input);
-        }
-
-        page_col.into()
-    } else {
-        Space::new().height(0).into()
-    };
-
-    // PNG scale options or .slide package options
-    let extra_options: Element<'a, Message> = if selected_format == ExportFormat::Png {
-        let scale_btn = |s: f32, label: &'static str| {
-            let is_sel = (png_scale - s).abs() < 0.01;
-            button(text(label).size(12))
-                .style(move |_theme, _status| theme::subtle_button_style(theme, is_sel))
-                .padding([4, 10])
-                .on_press(Message::SelectPngScale(s))
-        };
-
-        row![
-            text("Image Resolution:")
-                .size(12)
-                .color(theme.text_secondary()),
-            scale_btn(1.0, "1x (Standard)"),
-            scale_btn(2.0, "2x (High-Res 1080p)"),
-            scale_btn(3.0, "3x (Ultra 4K)"),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center)
-        .into()
-    } else if selected_format == ExportFormat::SlidePackage {
-        let checkbox_label = if include_source {
-            "[x]"
-        } else {
-            "[ ]"
-        };
-        let source_toggle = button(
-            row![
-                container(text(checkbox_label).size(12).color(if include_source { theme.accent() } else { theme.text_muted() }))
-                    .padding([2, 4]),
-                column![
-                    text("Include Editable Origin Source & Assets (.typ)").size(12).color(theme.text_primary()),
-                    text("Packages full editable source and referenced media so other users can edit this presentation").size(10).color(theme.text_muted()),
-                ]
-                .spacing(2),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center)
-        )
-        .padding([6, 10])
-        .style(move |_t, _s| theme::subtle_button_style(theme, include_source))
-        .on_press(Message::ToggleExportIncludeSource);
-
-        let enc_checkbox = if export_encrypt {
-            "[x]"
-        } else {
-            "[ ]"
-        };
-        let encrypt_toggle = button(
-            row![
-                container(text(enc_checkbox).size(12).color(if export_encrypt { theme.accent() } else { theme.text_muted() }))
-                    .padding([2, 4]),
-                column![
-                    text("Encrypt Slide Package (.slide)").size(12).color(theme.text_primary()),
-                    text("Protect presentation with AES-256-GCM encryption (Passphrase, BIP-39 mnemonic, or YubiKey PIV)").size(10).color(theme.text_muted()),
-                ]
-                .spacing(2),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center)
-        )
-        .padding([6, 10])
-        .style(move |_t, _s| theme::subtle_button_style(theme, export_encrypt))
-        .on_press(Message::ToggleExportEncrypt);
-
-        let mut package_col = column![source_toggle, encrypt_toggle].spacing(6);
-
-        if export_encrypt {
-            use slide_core::security::AuthMode;
-            let mode_btn = |m: AuthMode, label: &'static str| {
-                let is_m = export_auth_mode == m;
-                button(text(label).size(11))
-                    .style(move |_t, _s| theme::subtle_button_style(theme, is_m))
-                    .padding([3, 8])
-                    .on_press(Message::SelectExportAuthMode(m))
-            };
-
-            let modes_row = row![
-                text("Protection Mode:")
-                    .size(11)
-                    .color(theme.text_secondary()),
-                mode_btn(AuthMode::Passphrase, "Passphrase"),
-                mode_btn(AuthMode::Mnemonic, "BIP-39 Mnemonic"),
-                mode_btn(AuthMode::Piv, "YubiKey PIV"),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center);
-
-            let mode_details: Element<'a, Message> = match export_auth_mode {
-                | AuthMode::Passphrase => {
-                    column![
-                        text("Passphrase (min 8 characters, mixed case & numbers):")
-                            .size(11)
-                            .color(theme.text_muted()),
-                        text_input("Enter strong passphrase...", export_passphrase)
-                            .secure(true)
-                            .on_input(Message::ExportPassphraseChanged)
-                            .padding([4, 8]),
-                    ]
-                    .spacing(4)
-                    .into()
-                },
-                | AuthMode::Mnemonic => {
-                    let w12_sel = export_mnemonic_words == 12;
-                    let w24_sel = export_mnemonic_words == 24;
-                    let words_row = row![
-                        text("Mnemonic Words:").size(11).color(theme.text_muted()),
-                        button(text("12 Words").size(11))
-                            .style(move |_t, _s| theme::subtle_button_style(theme, w12_sel))
-                            .padding([2, 8])
-                            .on_press(Message::SelectExportMnemonicWords(12)),
-                        button(text("24 Words").size(11))
-                            .style(move |_t, _s| theme::subtle_button_style(theme, w24_sel))
-                            .padding([2, 8])
-                            .on_press(Message::SelectExportMnemonicWords(24)),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center);
-
-                    column![
-                        words_row,
-                        text("Custom Mnemonic (leave blank to auto-generate):")
-                            .size(11)
-                            .color(theme.text_muted()),
-                        text_input(
-                            "Auto-generates upon export if blank...",
-                            export_custom_mnemonic
-                        )
-                        .on_input(Message::ExportCustomMnemonicChanged)
-                        .padding([4, 8]),
-                    ]
-                    .spacing(4)
-                    .into()
-                },
-                | AuthMode::Piv => {
-                    column![
-                        text("Hardware PIV binding: Slot 9D Key Mgmt & Slot 9C Digital Signature.")
-                            .size(11)
-                            .color(theme.text_muted()),
-                        text_input(
-                            "YubiKey PIN (optional, will prompt if left blank)...",
-                            export_piv_pin
-                        )
-                        .secure(true)
-                        .on_input(Message::ExportPivPinChanged)
-                        .padding([4, 8]),
-                    ]
-                    .spacing(4)
-                    .into()
-                },
-            };
-
-            let enc_card = container(column![modes_row, mode_details].spacing(6))
-                .padding(10)
-                .style(move |_| theme::card_style(theme));
-
-            package_col = package_col.push(enc_card);
-        }
-
-        package_col.into()
-    } else {
-        Space::new().height(0).into()
-    };
-
-    // Status or feedback message (rendered above actions so long messages never push buttons off-screen)
-    let status_banner: Element<'a, Message> = if let Some(msg) = status_msg {
-        let lower = msg.to_ascii_lowercase();
-        let is_err = lower.contains("error") || lower.contains("fail");
-        let msg_color = if is_err {
-            theme.danger()
-        } else {
-            theme.success()
-        };
-        let border_color = if is_err {
-            theme.danger()
-        } else {
-            theme.success()
-        };
-        container(
-            scrollable(
-                text(msg)
-                    .size(12)
-                    .color(msg_color)
-                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-                    .width(Length::Fill),
-            )
-            .height(Length::Shrink),
-        )
-        .max_height(84.0)
-        .width(Length::Fill)
-        .padding([8, 10])
-        .style(move |_| {
-            container::Style {
-                background: Some(Background::Color(theme.bg_subtle())),
-                border: iced::Border {
-                    color: border_color,
-                    width: 1.0,
-                    radius: iced::border::Radius::from(6.0),
-                },
-                ..container::Style::default()
-            }
-        })
-        .into()
-    } else {
-        Space::new().height(0).into()
-    };
-
-    // Actions
-    let cancel_btn = button(text("Cancel").size(13))
-        .style(move |_theme, _status| theme::subtle_button_style(theme, false))
-        .padding([8, 16])
-        .on_press(Message::CloseModal);
-
-    let do_export_btn = button(text("Start Export").size(13))
-        .style(move |_theme, _status| theme::primary_button_style(theme))
-        .padding([8, 20])
-        .on_press(Message::ExecuteExport);
-
-    let actions = row![Space::new().width(Length::Fill), cancel_btn, do_export_btn]
-        .spacing(10)
-        .align_y(Alignment::Center);
-
-    let dialog_content = column![
-        title,
-        subtitle,
-        Space::new().height(8),
-        formats_row,
-        Space::new().height(8),
-        path_label,
-        path_row,
-        page_options,
-        extra_options,
-        status_banner,
-        Space::new().height(10),
-        actions
-    ]
-    .spacing(8);
-
-    let dialog_card = container(dialog_content)
-        .width(Length::Fixed(740.0))
-        .padding(24)
-        .style(move |_| theme::modal_dialog_style(theme));
-
-    // Semi-transparent backdrop overlay
-    container(dialog_card)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(move |_| theme::modal_backdrop_style(theme))
-        .into()
+/// References to lazily-created modal input entities.
+pub struct ModalInputs<'a> {
+    pub inputs: &'a HashMap<String, Entity<InputState>>,
+    pub textareas: &'a HashMap<String, Entity<TextareaState>>,
 }
 
-/// Render the Open Document dialog
-#[must_use]
-pub fn view_open_modal<'a>(
-    theme: AppTheme,
-    input_path: &'a str,
-    error_msg: Option<&'a str>,
-    recent_files: &'a [String],
-) -> Element<'a, Message> {
-    let title = text("Open Presentation or Document")
-        .size(18)
-        .color(theme.text_primary());
-
-    let subtitle = text("Open a Typst source (.typ), Slide package (.slide), or project directory")
-        .size(13)
-        .color(theme.text_muted());
-
-    let path_input = text_input("Path to .typ, .slide, or project directory...", input_path)
-        .on_input(Message::OpenPathChanged)
-        .padding(8);
-
-    let browse_btn = button(text("Browse...").size(13))
-        .style(move |_theme, _status| theme::subtle_button_style(theme, false))
-        .padding([8, 14])
-        .on_press(Message::BrowseOpenPath);
-
-    let path_row = row![path_input, browse_btn]
-        .spacing(8)
-        .align_y(Alignment::Center);
-
-    let mut recents_widget: Element<'a, Message> = Space::new().height(0).into();
-    if !recent_files.is_empty() {
-        let mut recents_col = column![
-            text("Recent Presentations:")
-                .size(11)
-                .color(theme.text_secondary()),
-        ]
-        .spacing(4);
-        for rf in recent_files.iter().take(5) {
-            let rf_clone = rf.clone();
-            let display_name = Path::new(rf)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(rf);
-            let btn = button(
-                row![
-                    text("•").size(11),
-                    text(display_name).size(12).color(theme.accent()),
-                    text(rf)
-                        .size(10)
-                        .color(theme.text_muted())
-                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-                        .width(Length::Fill),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center)
-                .width(Length::Fill),
-            )
-            .width(Length::Fill)
-            .padding([4, 8])
-            .style(move |_t, _s| theme::subtle_button_style(theme, false))
-            .on_press(Message::OpenRecentFile(rf_clone));
-            recents_col = recents_col.push(btn);
-        }
-        recents_widget = container(recents_col)
-            .width(Length::Fill)
-            .padding(8)
-            .style(move |_| {
-                container::Style {
-                    background: Some(iced::Background::Color(theme.bg_subtle())),
-                    border: iced::border::rounded(6.0),
-                    ..container::Style::default()
-                }
-            })
-            .into();
+impl ModalInputs<'_> {
+    fn input(
+        &self,
+        key: &str,
+    ) -> Option<&Entity<InputState>> {
+        self.inputs.get(key)
     }
 
-    let err_banner: Element<'a, Message> = if let Some(e) = error_msg {
-        container(
-            scrollable(
-                text(e)
-                    .size(12)
-                    .color(theme.danger())
-                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-                    .width(Length::Fill),
-            )
-            .height(Length::Shrink),
-        )
-        .max_height(84.0)
-        .width(Length::Fill)
-        .padding([8, 10])
-        .style(move |_| {
-            container::Style {
-                background: Some(Background::Color(theme.bg_subtle())),
-                border: iced::Border {
-                    color: theme.danger(),
-                    width: 1.0,
-                    radius: iced::border::Radius::from(6.0),
-                },
-                ..container::Style::default()
-            }
-        })
-        .into()
-    } else {
-        Space::new().height(0).into()
-    };
-
-    let cancel_btn = button(text("Cancel").size(13))
-        .style(move |_theme, _status| theme::subtle_button_style(theme, false))
-        .padding([8, 16])
-        .on_press(Message::CloseModal);
-
-    let open_label = if error_msg.is_some() {
-        "Retry Open"
-    } else {
-        "Open Document"
-    };
-    let open_btn = button(text(open_label).size(13))
-        .style(move |_theme, _status| theme::primary_button_style(theme))
-        .padding([8, 20])
-        .on_press(Message::ExecuteOpen);
-
-    let actions = row![Space::new().width(Length::Fill), cancel_btn, open_btn]
-        .spacing(10)
-        .align_y(Alignment::Center);
-
-    let dialog_content = column![
-        title,
-        subtitle,
-        Space::new().height(10),
-        path_row,
-        recents_widget,
-        err_banner,
-        Space::new().height(8),
-        actions
-    ]
-    .spacing(8);
-
-    let dialog_card = container(dialog_content)
-        .width(Length::Fixed(560.0))
-        .padding(24)
-        .style(move |_| theme::modal_dialog_style(theme));
-
-    container(dialog_card)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(move |_| theme::modal_backdrop_style(theme))
-        .into()
+    fn textarea(
+        &self,
+        key: &str,
+    ) -> Option<&Entity<TextareaState>> {
+        self.textareas.get(key)
+    }
 }
 
-/// Render the Compiler Diagnostic error details modal
-#[must_use]
-pub fn view_error_details_modal<'a>(
-    theme: AppTheme,
-    diagnostic: &'a CompilerDiagnostic,
-) -> Element<'a, Message> {
-    let title = row![
-        text("Diagnostic:").size(16).color(theme.danger()),
-        text("Typst Compilation Diagnostics")
-            .size(16)
-            .color(theme.text_primary())
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
-
-    let location = if let Some(l) = diagnostic.line {
-        format!("Location: Line {l}")
-    } else {
-        "Location: Document root".to_string()
-    };
-
-    let loc_text = text(location).size(13).color(theme.text_secondary());
-    let msg_text = text(&diagnostic.message).size(13).color(theme.danger());
-
-    let stderr_box = container(
-        scrollable(
-            text(&diagnostic.full_stderr)
-                .size(12)
-                .color(theme.text_secondary()),
-        )
-        .height(Length::Fixed(200.0)),
-    )
-    .padding(10)
-    .style(move |_| {
-        container::Style {
-            background: Some(iced::Background::Color(theme.bg_subtle())),
-            border: iced::border::rounded(6.0),
-            ..container::Style::default()
-        }
-    });
-
-    let quick_fix_widget: Element<'a, Message> = if let Some(ref qf) = diagnostic.quick_fix {
-        let qf_clone = qf.clone();
-        container(
-            row![
-                text("[TIP]").size(11),
-                column![
-                    text("Automated Quick Fix Available")
-                        .size(11)
-                        .color(theme.accent()),
-                    text(&qf.label).size(12).color(theme.text_primary()),
-                ]
-                .spacing(2),
-                Space::new().width(Length::Fill),
-                button(text("Apply Quick Fix").size(12))
-                    .style(move |_t, _s| theme::primary_button_style(theme))
-                    .padding([6, 14])
-                    .on_press(Message::ApplyQuickFix(qf_clone)),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-        )
-        .padding(10)
-        .style(move |_| {
-            container::Style {
-                background: Some(iced::Background::Color(theme.bg_subtle())),
-                border: iced::border::rounded(6.0),
-                ..container::Style::default()
-            }
-        })
-        .into()
-    } else {
-        Space::new().height(0).into()
-    };
-
-    let close_btn = button(text("Close").size(13))
-        .style(move |_theme, _status| theme::subtle_button_style(theme, false))
-        .padding([8, 18])
-        .on_press(Message::CloseModal);
-
-    let actions = row![Space::new().width(Length::Fill), close_btn];
-
-    let dialog_content = column![
-        title,
-        loc_text,
-        msg_text,
-        quick_fix_widget,
-        Space::new().height(6),
-        stderr_box,
-        Space::new().height(10),
-        actions
-    ]
-    .spacing(8);
-
-    let dialog_card = container(dialog_content)
-        .width(Length::Fixed(600.0))
-        .padding(24)
-        .style(move |_| theme::modal_dialog_style(theme));
-
-    container(dialog_card)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(move |_| theme::modal_backdrop_style(theme))
-        .into()
-}
-
-/// Render modal to move an element from one slide to any other slide
-#[must_use]
-pub fn view_move_block_modal<'a>(
-    theme: AppTheme,
-    from_slide_idx: usize,
-    block_range: std::ops::Range<usize>,
-    block_label: &'a str,
-    slide_titles: &'a [String],
-    total_slides: usize,
-) -> Element<'a, Message> {
-    let title = text("Move Element to Slide")
-        .size(18)
-        .color(theme.text_primary());
-
-    let subtitle = text(format!(
-        "Choose target slide to move this element from Slide {}:",
-        from_slide_idx + 1
-    ))
-    .size(13)
-    .color(theme.text_muted());
-
-    let preview_badge = container(
-        text(format!("Element: {block_label}"))
-            .size(12)
-            .color(theme.accent()),
-    )
-    .padding([4, 10])
-    .style(move |_| {
-        container::Style {
-            background: Some(iced::Background::Color(theme.bg_subtle())),
-            border: iced::border::rounded(6.0),
-            ..Default::default()
-        }
-    });
-
-    let mut quick_nav = row![].spacing(8).align_y(Alignment::Center);
-    if from_slide_idx > 0 {
-        let prev_idx = from_slide_idx - 1;
-        let range_c = block_range.clone();
-        quick_nav = quick_nav.push(
-            button(text("< Move to Previous Slide").size(12))
-                .style(move |_theme, _status| theme::subtle_button_style(theme, false))
-                .padding([6, 12])
-                .on_press(Message::MoveBlockToSlide {
-                    from_slide_idx,
-                    block_range: range_c,
-                    to_slide_idx: prev_idx,
-                }),
-        );
-    }
-    if from_slide_idx + 1 < total_slides {
-        let next_idx = from_slide_idx + 1;
-        let range_c = block_range.clone();
-        quick_nav = quick_nav.push(
-            button(text("Move to Next Slide >").size(12))
-                .style(move |_theme, _status| theme::subtle_button_style(theme, false))
-                .padding([6, 12])
-                .on_press(Message::MoveBlockToSlide {
-                    from_slide_idx,
-                    block_range: range_c,
-                    to_slide_idx: next_idx,
-                }),
-        );
-    }
-
-    let mut slide_items = column![].spacing(6);
-    for idx in 0..total_slides {
-        let is_current = idx == from_slide_idx;
-        let slide_num = idx + 1;
-        let stitle = slide_titles
-            .get(idx)
-            .cloned()
-            .unwrap_or_else(|| format!("Slide {slide_num}"));
-        let range_c = block_range.clone();
-
-        let num_badge = container(
-            text(format!("{slide_num:02}"))
-                .size(11)
-                .color(if is_current {
-                    theme.text_muted()
-                } else {
-                    iced::Color::WHITE
-                }),
-        )
-        .padding([2, 6])
-        .style(move |_| {
-            container::Style {
-                background: Some(iced::Background::Color(if is_current {
-                    theme.bg_subtle()
-                } else {
-                    theme.accent()
-                })),
-                border: iced::border::rounded(theme::RADIUS_FULL),
-                ..Default::default()
-            }
-        });
-
-        let label = text(if is_current {
-            format!("{stitle} (Current Slide)")
-        } else {
-            stitle
-        })
-        .size(13)
-        .color(if is_current {
-            theme.text_muted()
-        } else {
-            theme.text_primary()
-        });
-
-        let item_row = row![num_badge, label]
-            .spacing(10)
-            .align_y(Alignment::Center);
-
-        let mut item_btn = button(item_row)
-            .width(Length::Fill)
-            .padding([8, 12])
-            .style(move |_theme, _status| theme::subtle_button_style(theme, false));
-
-        if !is_current {
-            item_btn = item_btn.on_press(Message::MoveBlockToSlide {
-                from_slide_idx,
-                block_range: range_c,
-                to_slide_idx: idx,
-            });
-        }
-
-        slide_items = slide_items.push(item_btn);
-    }
-
-    let list_container =
-        container(scrollable(slide_items.padding([4, 6])).height(Length::Fixed(240.0)))
-            .padding(6)
-            .style(move |_| {
-                container::Style {
-                    background: Some(iced::Background::Color(theme.bg_subtle())),
-                    border: iced::border::rounded(theme::RADIUS_MD),
-                    ..Default::default()
-                }
-            });
-
-    let cancel_btn = button(text("Cancel").size(13))
-        .style(move |_theme, _status| theme::subtle_button_style(theme, false))
-        .padding([8, 18])
-        .on_press(Message::CloseModal);
-
-    let content = column![
-        title,
-        subtitle,
-        preview_badge,
-        Space::new().height(4),
-        quick_nav,
-        Space::new().height(4),
-        list_container,
-        Space::new().height(8),
-        row![Space::new().width(Length::Fill), cancel_btn],
-    ]
-    .spacing(8);
-
-    let card = container(content)
-        .width(Length::Fixed(480.0))
-        .padding(24)
-        .style(move |_| theme::modal_dialog_style(theme));
-
-    container(card)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(move |_| theme::modal_backdrop_style(theme))
-        .into()
-}
-
-/// Render right-click context menu popup for a slide
-#[must_use]
-pub fn view_slide_context_menu_modal<'a>(
-    theme: AppTheme,
-    slide_idx: usize,
-    total_slides: usize,
-    position: Option<Point>,
-    window_size: Size,
-) -> Element<'a, Message> {
-    let slide_num = slide_idx + 1;
-
-    let header_label = container(
-        text(format!("Slide {slide_num}"))
-            .size(11)
-            .color(theme.text_muted()),
-    )
-    .padding([2, 8]);
-
-    let divider = || {
-        container(Space::new())
-            .height(Length::Fixed(1.0))
-            .width(Length::Fill)
-            .style(move |_| {
-                container::Style {
-                    background: Some(Background::Color(theme.border_color())),
-                    ..container::Style::default()
-                }
-            })
-    };
-
-    let menu_btn = |icon: &'static str, label: &'static str, msg: Message, danger: bool| {
-        button(
-            row![
-                text(icon).size(11).color(if danger {
-                    theme.danger()
-                } else {
-                    theme.text_secondary()
-                }),
-                Space::new().width(6),
-                text(label).size(12).color(if danger {
-                    theme.danger()
-                } else {
-                    theme.text_primary()
-                }),
-            ]
-            .align_y(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .padding([5, 8])
-        .style(move |_theme, status| {
-            let is_hovered = matches!(status, iced::widget::button::Status::Hovered);
-            iced::widget::button::Style {
-                background: if is_hovered {
-                    Some(iced::Background::Color(if danger {
-                        iced::Color::from_rgba(0.9, 0.2, 0.2, 0.15)
-                    } else {
-                        theme.bg_subtle()
-                    }))
-                } else {
-                    None
-                },
-                text_color: if danger {
-                    theme.danger()
-                } else {
-                    theme.text_primary()
-                },
-                border: iced::border::rounded(theme::RADIUS_XS),
-                ..Default::default()
-            }
-        })
-        .on_press(msg)
-    };
-
-    let mut menu_items = column![
-        header_label,
-        divider(),
-        menu_btn(
-            "+",
-            "Insert Slide Above",
-            Message::InsertSlideAt(slide_idx),
-            false
-        ),
-        menu_btn(
-            "+",
-            "Insert Slide Below",
-            Message::InsertSlideAt(slide_idx + 1),
-            false
-        ),
-        menu_btn(
-            "❐",
-            "Duplicate Slide",
-            Message::DuplicateSlide(slide_idx),
-            false
-        ),
-    ]
-    .spacing(2);
-
-    if slide_idx > 0 || slide_idx + 1 < total_slides {
-        menu_items = menu_items.push(divider());
-        if slide_idx > 0 {
-            menu_items = menu_items.push(menu_btn(
-                "▲",
-                "Move Slide Up",
-                Message::MoveSlide {
-                    from_idx: slide_idx,
-                    to_idx: slide_idx - 1,
-                },
-                false,
-            ));
-        }
-        if slide_idx + 1 < total_slides {
-            menu_items = menu_items.push(menu_btn(
-                "▼",
-                "Move Slide Down",
-                Message::MoveSlide {
-                    from_idx: slide_idx,
-                    to_idx: slide_idx + 1,
-                },
-                false,
-            ));
-        }
-    }
-
-    menu_items = menu_items.push(divider());
-    menu_items = menu_items.push(menu_btn(
-        "⚡",
-        "Slide Transition...",
-        Message::OpenTransitionModal(slide_idx),
-        false,
-    ));
-
-    if total_slides > 1 {
-        menu_items = menu_items.push(divider());
-        menu_items = menu_items.push(menu_btn(
-            "✕",
-            "Delete Slide",
-            Message::DeleteSlide(slide_idx),
-            true,
-        ));
-    }
-
-    let card = container(menu_items)
-        .width(Length::Fixed(210.0))
-        .padding(4)
-        .style(move |_| theme::context_menu_card_style(theme));
-
-    let backdrop = mouse_area(
-        container(Space::new())
-            .width(Length::Fill)
-            .height(Length::Fill),
-    )
-    .on_press(Message::CloseModal);
-
-    let menu_w = 210.0;
-    let menu_h = 240.0;
-    let (pos_x, pos_y) = if let Some(p) = position {
-        let x = (p.x + 2.0).clamp(6.0, (window_size.width - menu_w - 10.0).max(6.0));
-        let y = (p.y + 2.0).clamp(6.0, (window_size.height - menu_h - 10.0).max(6.0));
-        (x, y)
-    } else {
-        (180.0, 90.0)
-    };
-
-    let menu_placement = row![
-        Space::new().width(Length::Fixed(pos_x)),
-        column![Space::new().height(Length::Fixed(pos_y)), card,]
-    ];
-
-    stack![backdrop, menu_placement,].into()
-}
-
-/// Render right-click context menu modal for a WYSIWYG block
-#[allow(clippy::too_many_arguments)]
-#[must_use]
-pub fn view_block_context_menu_modal<'a>(
-    theme: AppTheme,
-    slide_idx: usize,
-    block_idx: usize,
-    range: std::ops::Range<usize>,
-    block_label: &'a str,
-    block_id: &'a str,
-    position: Option<Point>,
-    window_size: Size,
-) -> Element<'a, Message> {
-    let header_label = container(
-        text(format!("Block: {block_label}"))
-            .size(11)
-            .color(theme.text_muted()),
-    )
-    .padding([2, 8]);
-
-    let divider = || {
-        container(Space::new())
-            .height(Length::Fixed(1.0))
-            .width(Length::Fill)
-            .style(move |_| {
-                container::Style {
-                    background: Some(Background::Color(theme.border_color())),
-                    ..container::Style::default()
-                }
-            })
-    };
-
-    let menu_btn = |icon: &'static str, label: &'static str, msg: Message, danger: bool| {
-        button(
-            row![
-                text(icon).size(11).color(if danger {
-                    theme.danger()
-                } else {
-                    theme.text_secondary()
-                }),
-                Space::new().width(6),
-                text(label).size(12).color(if danger {
-                    theme.danger()
-                } else {
-                    theme.text_primary()
-                }),
-            ]
-            .align_y(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .padding([5, 8])
-        .style(move |_theme, status| {
-            let is_hovered = matches!(status, iced::widget::button::Status::Hovered);
-            iced::widget::button::Style {
-                background: if is_hovered {
-                    Some(iced::Background::Color(if danger {
-                        iced::Color::from_rgba(0.9, 0.2, 0.2, 0.15)
-                    } else {
-                        theme.bg_subtle()
-                    }))
-                } else {
-                    None
-                },
-                text_color: if danger {
-                    theme.danger()
-                } else {
-                    theme.text_primary()
-                },
-                border: iced::border::rounded(theme::RADIUS_XS),
-                ..Default::default()
-            }
-        })
-        .on_press(msg)
-    };
-
-    let range_c1 = range.clone();
-    let range_c2 = range.clone();
-    let range_c3 = range.clone();
-    let label_s = block_label.to_string();
-
-    let menu_items = column![
-        header_label,
-        divider(),
-        menu_btn(
-            "➔",
-            "Move to Another Slide...",
-            Message::OpenMoveBlockModal {
-                from_slide_idx: slide_idx,
-                block_idx,
-                range: range_c1,
-                block_label: label_s,
-            },
-            false
-        ),
-        menu_btn(
-            "❐",
-            "Duplicate Element",
-            Message::DuplicateBlock(range_c2),
-            false
-        ),
-        menu_btn(
-            "✎",
-            "Edit Raw Typst Code",
-            Message::ToggleBlockRawCode(block_id.to_string()),
-            false
-        ),
-        menu_btn(
-            "🔤",
-            "Set Font for Element...",
-            Message::OpenInlineFontModal,
-            false
-        ),
-        menu_btn(
-            "⚡",
-            "Configure Step Animation...",
-            Message::OpenElementTransitionModal { slide_idx, block_idx },
-            false
-        ),
-        divider(),
-        menu_btn(
-            "✕",
-            "Delete Element",
-            Message::DeleteBlockAtRange(range_c3),
-            true
-        ),
-    ]
-    .spacing(2);
-
-    let card = container(menu_items)
-        .width(Length::Fixed(220.0))
-        .padding(4)
-        .style(move |_| theme::context_menu_card_style(theme));
-
-    let backdrop = mouse_area(
-        container(Space::new())
-            .width(Length::Fill)
-            .height(Length::Fill),
-    )
-    .on_press(Message::CloseModal);
-
-    let menu_w = 220.0;
-    let menu_h = 190.0;
-    let (pos_x, pos_y) = if let Some(p) = position {
-        let x = (p.x + 2.0).clamp(6.0, (window_size.width - menu_w - 10.0).max(6.0));
-        let y = (p.y + 2.0).clamp(6.0, (window_size.height - menu_h - 10.0).max(6.0));
-        (x, y)
-    } else {
-        (240.0, 160.0)
-    };
-
-    let menu_placement = row![
-        Space::new().width(Length::Fixed(pos_x)),
-        column![Space::new().height(Length::Fixed(pos_y)), card,]
-    ];
-
-    stack![backdrop, menu_placement,].into()
-}
-
-/// Render font selector modal
-#[must_use]
-pub fn view_font_selector_modal<'a>(
-    theme: AppTheme,
-    search_query: &'a str,
-    current_font: &'a str,
-    is_inline: bool,
-    selected_text: Option<&'a str>,
-) -> Element<'a, Message> {
-    let title = text(if is_inline {
-        "Apply Font to Selected Text"
-    } else {
-        "Select Presentation Default Font"
-    })
-    .size(18)
-    .color(theme.text_primary());
-
-    let subtitle_str = if is_inline {
-        if let Some(sel) = selected_text.filter(|s| !s.trim().is_empty()) {
-            let preview = if sel.chars().count() > 30 {
-                let truncated: String = sel.chars().take(27).collect();
-                format!("{truncated}...")
-            } else {
-                sel.to_string()
-            };
-            format!("Seamlessly wraps selected text \"{preview}\" with #font(\"...\")[...].")
-        } else {
-            "Inserts inline #font(\"...\")[] into the current text block. Click a font family to apply.".to_string()
-        }
-    } else {
-        "Choose presentation default font (#set text(font: ...)). Installed fonts are bundled on export.".to_string()
-    };
-    let subtitle = text(subtitle_str).size(13).color(theme.text_muted());
-
-    let search_bar = text_input(
-        "Search font family (e.g. Nimbus, Sans, Mono)...",
-        search_query,
-    )
-    .on_input(Message::FontSearchQueryChanged)
-    .padding(8);
-
-    let mut all_fonts: Vec<&slide_core::font::FontFamilyInfo> =
-        slide_core::font::get_system_fonts().values().collect();
-    all_fonts.sort_by(|a, b| a.name.cmp(&b.name));
-    let q = search_query.trim().to_lowercase();
-    let filtered_fonts: Vec<_> = all_fonts
-        .into_iter()
-        .filter(|f| q.is_empty() || f.name.to_lowercase().contains(&q))
-        .collect();
-
-    let mut font_list = column![].spacing(4);
-    for f in filtered_fonts {
-        let is_curr = f.name.eq_ignore_ascii_case(current_font);
-        let name_clone = f.name.clone();
-
-        let badge = if is_curr {
-            container(text("ACTIVE").size(9).color(iced::Color::WHITE))
-                .padding([1, 6])
-                .style(move |_| {
-                    container::Style {
-                        background: Some(iced::Background::Color(theme.accent())),
-                        border: iced::border::rounded(theme::RADIUS_FULL),
-                        ..Default::default()
-                    }
-                })
-        } else {
-            container(
-                text(format!("{} files", f.file_paths.len()))
-                    .size(9)
-                    .color(theme.text_muted()),
-            )
-            .padding([1, 6])
-            .style(move |_| {
-                container::Style {
-                    background: Some(iced::Background::Color(theme.bg_subtle())),
-                    border: iced::border::rounded(theme::RADIUS_FULL),
-                    ..Default::default()
-                }
-            })
-        };
-
-        let main_msg = if is_inline {
-            Message::ApplyInlineFont(name_clone.clone())
-        } else {
-            Message::SelectFont(name_clone.clone())
-        };
-
-        let secondary_btn = if is_inline {
-            button(text("Set as Default").size(10))
-                .padding([2, 6])
-                .style(move |_theme, _status| theme::subtle_button_style(theme, false))
-                .on_press(Message::SelectFont(name_clone.clone()))
-        } else {
-            button(text("+ Inline").size(10))
-                .padding([2, 6])
-                .style(move |_theme, _status| theme::subtle_button_style(theme, false))
-                .on_press(Message::ApplyInlineFont(name_clone.clone()))
-        };
-
-        let row_content = row![
-            text(&f.name).size(13).color(if is_curr {
-                theme.accent()
-            } else {
-                theme.text_primary()
-            }),
-            Space::new().width(Length::Fill),
-            secondary_btn,
-            badge,
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
-
-        let item_btn = button(row_content)
-            .width(Length::Fill)
-            .padding([8, 12])
-            .style(move |_theme, _status| theme::subtle_button_style(theme, is_curr))
-            .on_press(main_msg);
-
-        font_list = font_list.push(item_btn);
-    }
-
-    let list_box = container(scrollable(font_list.padding([4, 6])).height(Length::Fixed(280.0)))
-        .padding(6)
-        .style(move |_| {
-            container::Style {
-                background: Some(iced::Background::Color(theme.bg_subtle())),
-                border: iced::border::rounded(theme::RADIUS_MD),
-                ..Default::default()
-            }
-        });
-
-    let close_btn = button(text("Close").size(13))
-        .style(move |_theme, _status| theme::subtle_button_style(theme, false))
-        .padding([8, 18])
-        .on_press(Message::CloseModal);
-
-    let content = column![
-        title,
-        subtitle,
-        Space::new().height(4),
-        search_bar,
-        Space::new().height(4),
-        list_box,
-        Space::new().height(8),
-        row![Space::new().width(Length::Fill), close_btn],
-    ]
-    .spacing(8);
-
-    let card = container(content)
-        .width(Length::Fixed(520.0))
-        .padding(24)
-        .style(move |_| theme::modal_dialog_style(theme));
-
-    container(card)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(move |_| theme::modal_backdrop_style(theme))
-        .into()
-}
-
-/// Render sleek, non-blocking floating Find & Replace bar (docked at top-right, no modal backdrop)
-#[allow(clippy::too_many_arguments)]
-#[must_use]
-pub fn view_search_replace_bar<'a>(
-    theme: AppTheme,
-    search_query: &'a str,
-    replace_query: &'a str,
-    is_regex: bool,
-    case_sensitive: bool,
-    whole_word: bool,
-    match_info: Option<&'a str>,
-) -> Element<'a, Message> {
-    let search_input = text_input("Find in document...", search_query)
-        .id(iced::widget::Id::new("floating_search_input"))
-        .on_input(Message::SearchQueryChanged)
-        .on_submit(Message::FindNextMatch)
-        .padding(5)
-        .size(12);
-
-    let regex_btn = button(text(".*").size(11))
-        .style(move |_t, _s| {
-            if is_regex {
-                theme::primary_button_style(theme)
-            } else {
-                theme::subtle_button_style(theme, false)
-            }
-        })
-        .padding([3, 7])
-        .on_press(Message::ToggleSearchRegex);
-
-    let case_btn = button(text("Aa").size(11))
-        .style(move |_t, _s| {
-            if case_sensitive {
-                theme::primary_button_style(theme)
-            } else {
-                theme::subtle_button_style(theme, false)
-            }
-        })
-        .padding([3, 7])
-        .on_press(Message::ToggleSearchCaseSensitive);
-
-    let word_btn = button(text("\\b").size(11))
-        .style(move |_t, _s| {
-            if whole_word {
-                theme::primary_button_style(theme)
-            } else {
-                theme::subtle_button_style(theme, false)
-            }
-        })
-        .padding([3, 7])
-        .on_press(Message::ToggleSearchWholeWord);
-
-    let match_badge = text(match_info.unwrap_or(if search_query.is_empty() {
-        ""
-    } else {
-        "No matches"
-    }))
-    .size(11)
-    .color(theme.accent());
-
-    let prev_btn = button(text("<").size(11))
-        .style(move |_t, _s| theme::subtle_button_style(theme, false))
-        .padding([3, 8])
-        .on_press(Message::FindPrevMatch);
-
-    let next_btn = button(text(">").size(11))
-        .style(move |_t, _s| theme::subtle_button_style(theme, false))
-        .padding([3, 8])
-        .on_press(Message::FindNextMatch);
-
-    let close_btn = button(text("X").size(11))
-        .style(move |_t, _s| theme::subtle_button_style(theme, false))
-        .padding([3, 7])
-        .on_press(Message::CloseSearchBar);
-
-    let find_row = row![
-        search_input,
-        regex_btn,
-        case_btn,
-        word_btn,
-        match_badge,
-        prev_btn,
-        next_btn,
-        close_btn
-    ]
-    .spacing(4)
-    .align_y(Alignment::Center);
-
-    let replace_input = text_input("Replace with...", replace_query)
-        .on_input(Message::ReplaceQueryChanged)
-        .on_submit(Message::ExecuteReplaceCurrent)
-        .padding(5)
-        .size(12);
-
-    let replace_btn = button(text("Replace").size(11))
-        .style(move |_t, _s| theme::subtle_button_style(theme, false))
-        .padding([3, 10])
-        .on_press(Message::ExecuteReplaceCurrent);
-
-    let replace_all_btn = button(text("Replace All").size(11))
-        .style(move |_t, _s| theme::primary_button_style(theme))
-        .padding([3, 10])
-        .on_press(Message::ExecuteReplaceAllMatches);
-
-    let replace_row = row![replace_input, replace_btn, replace_all_btn]
-        .spacing(6)
-        .align_y(Alignment::Center);
-
-    let content = column![find_row, replace_row].spacing(6);
-
-    container(content)
-        .width(Length::Fixed(440.0))
-        .padding(10)
-        .style(move |_| {
-            container::Style {
-                background: Some(iced::Background::Color(theme.bg_surface())),
-                border: iced::border::Border {
-                    color: theme.accent().scale_alpha(0.7),
-                    width: 1.5,
-                    radius: iced::border::Radius::from(8.0),
-                },
-                shadow: iced::Shadow {
-                    color: iced::Color::BLACK.scale_alpha(0.35),
-                    offset: iced::Vector::new(0.0, 4.0),
-                    blur_radius: 12.0,
-                },
-                ..container::Style::default()
-            }
-        })
-        .into()
-}
-
-/// Render Presentation Header & Footer customization modal
-#[allow(clippy::too_many_arguments)]
-#[must_use]
-pub fn view_header_footer_modal<'a>(
-    theme: AppTheme,
-    header_enabled: bool,
-    header_left: &'a str,
-    header_right: &'a str,
-    footer_enabled: bool,
-    footer_left: &'a str,
-    footer_right_mode: usize,
-    footer_right_custom: &'a str,
-) -> Element<'a, Message> {
-    let title = text("Header & Footer Settings")
-        .size(18)
-        .color(theme.text_primary());
-
-    let subtitle = text("Customize top header and bottom footer (left title and page numbering).")
-        .size(12)
-        .color(theme.text_muted());
-
-    // --- Header Section ---
-    let header_toggle = button(
-        text(if header_enabled {
-            "[x] Enable Header"
-        } else {
-            "[ ] Enable Header"
-        })
-        .size(12),
-    )
-    .style(move |_t, _s| {
-        if header_enabled {
-            theme::primary_button_style(theme)
-        } else {
-            theme::subtle_button_style(theme, false)
-        }
-    })
-    .padding([4, 10])
-    .on_press(Message::ToggleHeaderEnabled(!header_enabled));
-
-    let header_inputs = if header_enabled {
-        row![
-            text_input("Left header (e.g. Presentation Topic)", header_left)
-                .on_input(Message::HeaderLeftChanged)
-                .padding(7),
-            text_input("Right header (e.g. Chapter / Date)", header_right)
-                .on_input(Message::HeaderRightChanged)
-                .padding(7)
-        ]
-        .spacing(10)
-    } else {
-        row![]
-    };
-
-    // --- Footer Section ---
-    let footer_toggle = button(
-        text(if footer_enabled {
-            "[x] Enable Footer"
-        } else {
-            "[ ] Enable Footer"
-        })
-        .size(12),
-    )
-    .style(move |_t, _s| {
-        if footer_enabled {
-            theme::primary_button_style(theme)
-        } else {
-            theme::subtle_button_style(theme, false)
-        }
-    })
-    .padding([4, 10])
-    .on_press(Message::ToggleFooterEnabled(!footer_enabled));
-
-    let footer_inputs = if footer_enabled {
-        let left_input = text_input(
-            "Left footer (e.g. Company / Brand, blank = empty)",
-            footer_left,
-        )
-        .on_input(Message::FooterLeftChanged)
-        .padding(7);
-
-        let p1 = button(text("Page Number (1 / N)").size(11))
-            .style(move |_t, _s| {
-                if footer_right_mode == 0 {
-                    theme::primary_button_style(theme)
-                } else {
-                    theme::subtle_button_style(theme, false)
-                }
-            })
-            .padding([3, 8])
-            .on_press(Message::FooterRightModeChanged(0));
-
-        let p2 = button(text("Custom Text").size(11))
-            .style(move |_t, _s| {
-                if footer_right_mode == 1 {
-                    theme::primary_button_style(theme)
-                } else {
-                    theme::subtle_button_style(theme, false)
-                }
-            })
-            .padding([3, 8])
-            .on_press(Message::FooterRightModeChanged(1));
-
-        let p3 = button(text("None").size(11))
-            .style(move |_t, _s| {
-                if footer_right_mode == 2 {
-                    theme::primary_button_style(theme)
-                } else {
-                    theme::subtle_button_style(theme, false)
-                }
-            })
-            .padding([3, 8])
-            .on_press(Message::FooterRightModeChanged(2));
-
-        let mode_row = row![
-            text("Right footer:").size(11).color(theme.text_secondary()),
-            p1,
-            p2,
-            p3
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
-
-        let custom_row = if footer_right_mode == 1 {
-            row![
-                text_input("Custom right footer text", footer_right_custom)
-                    .on_input(Message::FooterRightCustomChanged)
-                    .padding(7)
-            ]
-        } else {
-            row![]
-        };
-
-        column![left_input, mode_row, custom_row].spacing(8)
-    } else {
-        column![]
-    };
-
-    // Live layout preview mockup
-    let preview_hl = if header_enabled && !header_left.is_empty() {
-        header_left
-    } else {
-        "Header Left"
-    };
-    let preview_hr = if header_enabled && !header_right.is_empty() {
-        header_right
-    } else {
-        "Header Right"
-    };
-    let preview_fl = if footer_enabled && !footer_left.is_empty() {
-        footer_left
-    } else if footer_enabled {
-        "(No Left Footer)"
-    } else {
-        ""
-    };
-    let preview_fr = if footer_enabled && footer_right_mode == 0 {
-        "1 / 10"
-    } else if footer_enabled && footer_right_mode == 1 {
-        footer_right_custom
-    } else {
-        ""
-    };
-
-    let mock_header = if header_enabled {
-        row![
-            text(preview_hl).size(9).color(theme.text_muted()),
-            Space::new().width(Length::Fill),
-            text(preview_hr).size(9).color(theme.text_muted()),
-        ]
-        .padding([4, 8])
-    } else {
-        row![
-            text("Header disabled")
-                .size(9)
-                .color(theme.text_muted().scale_alpha(0.4))
-        ]
-        .padding([4, 8])
-    };
-
-    let mock_footer = if footer_enabled {
-        row![
-            text(preview_fl)
-                .size(9)
-                .font(iced::Font {
-                    weight: iced::font::Weight::Bold,
-                    ..iced::Font::DEFAULT
-                })
-                .color(theme.text_muted()),
-            Space::new().width(Length::Fill),
-            text(preview_fr).size(9).color(theme.text_muted()),
-        ]
-        .padding([4, 8])
-    } else {
-        row![
-            text("Footer disabled")
-                .size(9)
-                .color(theme.text_muted().scale_alpha(0.4))
-        ]
-        .padding([4, 8])
-    };
-
-    let mock_slide = container(
-        column![
-            mock_header,
-            container(
-                text("Slide Content Preview")
-                    .size(11)
-                    .color(theme.text_muted().scale_alpha(0.5))
-            )
-            .height(Length::Fixed(40.0))
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center),
-            mock_footer
-        ]
-        .spacing(4),
-    )
-    .width(Length::Fill)
-    .padding(6)
-    .style(move |_| {
-        container::Style {
-            background: Some(iced::Background::Color(theme.bg_subtle())),
-            border: iced::border::rounded(theme::RADIUS_SM),
-            ..container::Style::default()
-        }
-    });
-
-    let apply_btn = button(text("Apply to Document").size(12))
-        .style(move |_t, _s| theme::primary_button_style(theme))
-        .padding([6, 14])
-        .on_press(Message::ApplyHeaderFooterSettings);
-
-    let cancel_btn = button(text("Cancel").size(12))
-        .style(move |_t, _s| theme::subtle_button_style(theme, false))
-        .padding([6, 12])
-        .on_press(Message::CloseModal);
-
-    let actions = row![Space::new().width(Length::Fill), cancel_btn, apply_btn]
-        .spacing(10)
-        .align_y(Alignment::Center);
-
-    let content = column![
-        title,
-        subtitle,
-        Space::new().height(4),
-        header_toggle,
-        header_inputs,
-        Space::new().height(4),
-        footer_toggle,
-        footer_inputs,
-        Space::new().height(4),
-        text("LAYOUT PREVIEW")
-            .size(10)
-            .font(iced::Font {
-                weight: iced::font::Weight::Bold,
-                ..iced::Font::DEFAULT
-            })
-            .color(theme.accent()),
-        mock_slide,
-        Space::new().height(6),
-        actions
-    ]
-    .spacing(8);
-
-    let card = container(content)
-        .width(Length::Fixed(560.0))
-        .padding(22)
-        .style(move |_| theme::modal_dialog_style(theme));
-
-    container(card)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(move |_| theme::modal_backdrop_style(theme))
-        .into()
-}
-
-/// Render the Template Gallery modal dialog offering modern pre-designed slides
-#[must_use]
-pub fn view_template_library_modal<'a>(theme: AppTheme) -> Element<'a, Message> {
-    let title = text("Slide Template Library")
-        .size(18)
-        .color(theme.text_primary());
-
-    let subtitle = text("Choose a layout template to insert into your deck.")
-        .size(13)
-        .color(theme.text_muted());
-
-    let templates = [
-        (
-            "Title Hero",
-            "Hero title slide with subtitle, presenter name, and date badge",
-            "HERO",
-            0usize,
-        ),
-        (
-            "2-Column Comparison",
-            "Side-by-side comparison with colored callout blocks",
-            "COLUMNS",
-            1usize,
-        ),
-        (
-            "3-Column Feature Pillars",
-            "Three architectural pillars with distinct border accents",
-            "GRID",
-            2usize,
-        ),
-        (
-            "Code & Commentary",
-            "Split view with syntax-highlighted code block and explanation",
-            "CODE",
-            3usize,
-        ),
-        (
-            "Metric KPI Showcase",
-            "Highlight three key quantitative performance metrics",
-            "METRICS",
-            4usize,
-        ),
-        (
-            "Quote Spotlight",
-            "Centered elegant quotation with author attribution",
-            "QUOTE",
-            5usize,
-        ),
-        (
-            "Roadmap Timeline",
-            "Sequential checklist of project milestones and progress",
-            "TIMELINE",
-            6usize,
-        ),
-        (
-            "Closing Q&A",
-            "Clean contact, repository links, and thank you card",
-            "CLOSING",
-            7usize,
-        ),
-    ];
-
-    let mut grid_col = column![].spacing(10);
-    let mut current_row = row![].spacing(10);
-    let mut row_count = 0;
-
-    for (i, (t_title, t_desc, t_tag, t_idx)) in templates.iter().enumerate() {
-        let tag_badge = container(text(*t_tag).size(9).color(theme.accent()))
-            .padding([2, 6])
-            .style(move |_| {
-                container::Style {
-                    background: Some(iced::Background::Color(theme.bg_subtle())),
-                    border: iced::border::rounded(theme::RADIUS_FULL),
-                    ..container::Style::default()
-                }
-            });
-
-        let card_header = row![
-            text(*t_title).size(13).color(theme.text_primary()),
-            Space::new().width(Length::Fill),
-            tag_badge,
-        ]
-        .align_y(Alignment::Center);
-
-        let desc_text = text(*t_desc).size(11).color(theme.text_secondary());
-
-        let insert_btn = button(text("Insert Slide").size(11))
-            .style(move |_t, _s| theme::primary_button_style(theme))
-            .padding([5, 12])
-            .on_press(Message::InsertTemplateSlide(*t_idx));
-
-        let card_content = column![
-            card_header,
-            desc_text,
-            Space::new().height(4),
-            row![Space::new().width(Length::Fill), insert_btn],
-        ]
-        .spacing(6);
-
-        let card = container(card_content)
-            .width(Length::Fixed(290.0))
-            .padding(12)
-            .style(move |_| {
-                container::Style {
-                    background: Some(iced::Background::Color(theme.bg_surface_solid())),
-                    border: iced::border::Border {
-                        color: theme.border_color(),
-                        width: 1.0,
-                        radius: iced::border::Radius::from(theme::RADIUS_MD),
-                    },
-                    ..container::Style::default()
-                }
-            });
-
-        current_row = current_row.push(card);
-        row_count += 1;
-
-        if (i + 1) % 2 == 0 {
-            grid_col = grid_col.push(current_row);
-            current_row = row![].spacing(10);
-            row_count = 0;
-        }
-    }
-
-    if row_count > 0 {
-        grid_col = grid_col.push(current_row);
-    }
-
-    let close_btn = button(text("Close").size(13))
-        .style(move |_theme, _status| theme::subtle_button_style(theme, false))
-        .padding([8, 18])
-        .on_press(Message::CloseModal);
-
-    let dialog_content = column![
-        title,
-        subtitle,
-        Space::new().height(8),
-        scrollable(grid_col).height(Length::Fixed(360.0)),
-        Space::new().height(8),
-        row![Space::new().width(Length::Fill), close_btn],
-    ]
-    .spacing(8);
-
-    let dialog_card = container(dialog_content)
-        .width(Length::Fixed(640.0))
-        .padding(24)
-        .style(move |_| theme::modal_dialog_style(theme));
-
-    container(dialog_card)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(move |_| theme::modal_backdrop_style(theme))
-        .into()
-}
-
-/// Render the Presentation Health & Pacing Inspector modal dialog
-#[must_use]
-pub fn view_presentation_health_modal<'a>(
-    theme: AppTheme,
-    issues: &'a [slide_core::compiler::PresentationHealthIssue],
-    pacing: &'a slide_core::pacing::DeckPacingReport,
-) -> Element<'a, Message> {
-    let title = row![
-        text("Presentation Health & Pacing Inspector")
-            .size(18)
-            .color(theme.text_primary()),
-    ]
-    .align_y(Alignment::Center);
-
-    // Multi-modal pacing model summary card
-    let pacing_card = container(
-        column![
-            row![
-                column![
-                    text("ESTIMATED TALK TIME")
-                        .size(10)
-                        .color(theme.text_muted()),
-                    text(format!("~{}", pacing.formatted_duration))
-                        .size(18)
-                        .font(iced::Font {
-                            weight: iced::font::Weight::Bold,
-                            ..iced::Font::DEFAULT
-                        })
-                        .color(theme.accent()),
-                    text(format!("Range: {}", pacing.duration_range))
-                        .size(10)
-                        .color(theme.text_secondary()),
-                ]
-                .spacing(2),
-                container(
-                    Space::new()
-                        .width(Length::Fixed(1.0))
-                        .height(Length::Fixed(40.0))
-                )
-                .style(move |_| {
-                    container::Style {
-                        background: Some(iced::Background::Color(theme.border_color())),
-                        ..container::Style::default()
-                    }
-                }),
-                column![
-                    text("SLIDES & PACING").size(10).color(theme.text_muted()),
-                    text(format!("{} slides", pacing.total_slides))
-                        .size(16)
-                        .color(theme.text_primary()),
-                    text(format!("Avg: {}s / slide", pacing.avg_seconds_per_slide))
-                        .size(10)
-                        .color(theme.text_secondary()),
-                ]
-                .spacing(2),
-                container(
-                    Space::new()
-                        .width(Length::Fixed(1.0))
-                        .height(Length::Fixed(40.0))
-                )
-                .style(move |_| {
-                    container::Style {
-                        background: Some(iced::Background::Color(theme.border_color())),
-                        ..container::Style::default()
-                    }
-                }),
-                column![
-                    text("SPEAKER NOTES").size(10).color(theme.text_muted()),
-                    text(format!("{}% covered", pacing.notes_coverage_percent))
-                        .size(16)
-                        .color(if pacing.notes_coverage_percent > 70 {
-                            theme.success()
-                        } else if pacing.notes_coverage_percent > 30 {
-                            theme.warning()
-                        } else {
-                            theme.text_muted()
-                        }),
-                    text(format!(
-                        "{}w • {} CJK",
-                        pacing.total_notes_words, pacing.total_notes_cjk
-                    ))
-                    .size(10)
-                    .color(theme.text_secondary()),
-                ]
-                .spacing(2),
-                container(
-                    Space::new()
-                        .width(Length::Fixed(1.0))
-                        .height(Length::Fixed(40.0))
-                )
-                .style(move |_| {
-                    container::Style {
-                        background: Some(iced::Background::Color(theme.border_color())),
-                        ..container::Style::default()
-                    }
-                }),
-                column![
-                    text("HEALTH PROFILE").size(10).color(theme.text_muted()),
-                    row![
-                        container(
-                            text(format!("OK {}", pacing.optimal_count))
-                                .size(10)
-                                .color(theme.success())
-                        )
-                        .padding([2, 5])
-                        .style(move |_| {
-                            container::Style {
-                                background: Some(iced::Background::Color(
-                                    theme.success().scale_alpha(0.15),
-                                )),
-                                border: iced::border::rounded(3.0),
-                                ..container::Style::default()
-                            }
-                        }),
-                        container(
-                            text(format!("WARN {}", pacing.dense_count))
-                                .size(10)
-                                .color(theme.warning())
-                        )
-                        .padding([2, 5])
-                        .style(move |_| {
-                            container::Style {
-                                background: Some(iced::Background::Color(
-                                    theme.warning().scale_alpha(0.15),
-                                )),
-                                border: iced::border::rounded(3.0),
-                                ..container::Style::default()
-                            }
-                        }),
-                        container(
-                            text(format!("ALERT {}", pacing.overloaded_count))
-                                .size(10)
-                                .color(theme.danger())
-                        )
-                        .padding([2, 5])
-                        .style(move |_| {
-                            container::Style {
-                                background: Some(iced::Background::Color(
-                                    theme.danger().scale_alpha(0.15),
-                                )),
-                                border: iced::border::rounded(3.0),
-                                ..container::Style::default()
-                            }
-                        }),
-                        container(
-                            text(format!("FAST {}", pacing.brisk_count))
-                                .size(10)
-                                .color(theme.accent())
-                        )
-                        .padding([2, 5])
-                        .style(move |_| {
-                            container::Style {
-                                background: Some(iced::Background::Color(
-                                    theme.accent().scale_alpha(0.15),
-                                )),
-                                border: iced::border::rounded(3.0),
-                                ..container::Style::default()
-                            }
-                        }),
-                    ]
-                    .spacing(4)
-                    .align_y(Alignment::Center),
-                    text(format!(
-                        "Visual text: {}w • {} CJK",
-                        pacing.total_visual_words, pacing.total_visual_cjk
-                    ))
-                    .size(10)
-                    .color(theme.text_muted()),
-                ]
-                .spacing(2),
-            ]
-            .spacing(14)
-            .align_y(Alignment::Center),
-        ]
-        .spacing(8),
-    )
-    .padding(12)
-    .style(move |_| {
-        container::Style {
-            background: Some(iced::Background::Color(theme.bg_subtle())),
-            border: iced::border::rounded(6.0),
-            ..container::Style::default()
-        }
-    });
-
-    // Per-slide pacing cards
-    let mut slides_pacing_col = column![].spacing(6);
-    for s in &pacing.slides {
-        let (status_bg, status_fg) = match s.status {
-            | slide_core::pacing::SlidePacingStatus::Optimal => {
-                (theme.success().scale_alpha(0.15), theme.success())
-            },
-            | slide_core::pacing::SlidePacingStatus::Dense => {
-                (theme.warning().scale_alpha(0.15), theme.warning())
-            },
-            | slide_core::pacing::SlidePacingStatus::Overloaded => {
-                (theme.danger().scale_alpha(0.15), theme.danger())
-            },
-            | slide_core::pacing::SlidePacingStatus::Brisk => {
-                (theme.accent().scale_alpha(0.15), theme.accent())
-            },
-        };
-
-        let status_badge = container(
-            text(format!("{} (~{}s)", s.status.label(), s.estimated_seconds))
-                .size(10)
-                .font(iced::Font {
-                    weight: iced::font::Weight::Bold,
-                    ..iced::Font::DEFAULT
-                })
-                .color(status_fg),
-        )
-        .padding([2, 6])
-        .style(move |_| {
-            container::Style {
-                background: Some(iced::Background::Color(status_bg)),
-                border: iced::border::rounded(4.0),
-                ..container::Style::default()
-            }
-        });
-
-        let s_idx = s.slide_index;
-        let jump_btn = button(text(format!("Slide {}", s_idx + 1)).size(11))
-            .style(move |_t, _s| theme::subtle_button_style(theme, false))
-            .padding([2, 8])
-            .on_press(Message::SelectSlide(s_idx));
-
-        let title_str = if s.title.trim().is_empty() {
-            format!("(Slide {})", s_idx + 1)
-        } else {
-            s.title.clone()
-        };
-
-        let slide_header = row![
-            jump_btn,
-            text(title_str)
-                .size(12)
-                .font(iced::Font {
-                    weight: iced::font::Weight::Medium,
-                    ..iced::Font::DEFAULT
-                })
-                .color(theme.text_primary()),
-            Space::new().width(Length::Fill),
-            status_badge,
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
-
-        let notes_info = if s.has_speaker_notes {
-            format!("Notes: {} words, {} CJK", s.notes_words, s.notes_cjk_chars)
-        } else {
-            "No speaker notes (visual pacing applied)".to_string()
-        };
-
-        let visual_info = format!(
-            "Visual: {} words, {} CJK | {} code lines | {} math | {} tables/charts | {} steps",
-            s.visual_words,
-            s.visual_cjk_chars,
-            s.code_lines,
-            s.math_formulas,
-            s.charts_and_tables,
-            s.step_count
-        );
-
-        let metrics_text = text(format!("{notes_info}  •  {visual_info}"))
-            .size(10)
-            .color(theme.text_secondary());
-
-        let rec_text = text(&s.recommendation).size(10).color(theme.text_muted());
-
-        let slide_card = container(column![slide_header, metrics_text, rec_text].spacing(3))
-            .padding(8)
-            .width(Length::Fill)
-            .style(move |_| {
-                container::Style {
-                    background: Some(iced::Background::Color(theme.bg_subtle())),
-                    border: iced::border::rounded(6.0),
-                    ..container::Style::default()
-                }
-            });
-
-        slides_pacing_col = slides_pacing_col.push(slide_card);
-    }
-
-    let mut issues_col = column![].spacing(6);
-    if issues.is_empty() {
-        let healthy_card = container(
-            row![
-                text("[OK]").size(12).color(theme.success()),
-                column![
-                    text("Deck diagnostics clear!")
-                        .size(12)
-                        .color(theme.success()),
-                    text(
-                        "No excessive text density, missing media, or macro syntax issues detected."
-                    )
-                    .size(10)
-                    .color(theme.text_muted()),
-                ]
-                .spacing(2),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        )
-        .padding(10)
-        .width(Length::Fill)
-        .style(move |_| {
-            container::Style {
-                background: Some(iced::Background::Color(theme.bg_subtle())),
-                border: iced::border::rounded(6.0),
-                ..container::Style::default()
-            }
-        });
-        issues_col = issues_col.push(healthy_card);
-    } else {
-        for issue in issues {
-            let (badge_color, badge_text) = match issue.severity {
-                | slide_core::compiler::HealthSeverity::Error => (theme.danger(), "ERROR"),
-                | slide_core::compiler::HealthSeverity::Warning => (theme.warning(), "WARNING"),
-                | slide_core::compiler::HealthSeverity::Info => (theme.accent(), "INFO"),
-            };
-
-            let sev_badge = container(text(badge_text).size(9).color(iced::Color::WHITE))
-                .padding([2, 5])
-                .style(move |_| {
-                    container::Style {
-                        background: Some(iced::Background::Color(badge_color)),
-                        border: iced::border::rounded(theme::RADIUS_FULL),
-                        ..container::Style::default()
-                    }
-                });
-
-            let mut header_row = row![sev_badge].spacing(6).align_y(Alignment::Center);
-
-            if let Some(s_idx) = issue.slide_index {
-                let jump_btn = button(text(format!("Slide {}", s_idx.saturating_add(1))).size(10))
-                    .style(move |_t, _s| theme::subtle_button_style(theme, false))
-                    .padding([1, 6])
-                    .on_press(Message::SelectSlide(s_idx));
-                header_row = header_row.push(jump_btn);
-            }
-
-            let desc = text(&issue.message).size(11).color(theme.text_primary());
-            let rec = text(
-                issue
-                    .suggestion
-                    .as_deref()
-                    .unwrap_or("No specific recommendation."),
-            )
-            .size(10)
-            .color(theme.text_muted());
-
-            let issue_card = container(column![header_row, desc, rec].spacing(3))
-                .padding(8)
-                .width(Length::Fill)
-                .style(move |_| {
-                    container::Style {
-                        background: Some(iced::Background::Color(theme.bg_subtle())),
-                        border: iced::border::rounded(6.0),
-                        ..container::Style::default()
-                    }
-                });
-
-            issues_col = issues_col.push(issue_card);
-        }
-    }
-
-    let close_btn = button(text("Close").size(12))
-        .style(move |_theme, _status| theme::subtle_button_style(theme, false))
-        .padding([6, 16])
-        .on_press(Message::CloseModal);
-
-    let dialog_content = column![
-        title,
-        Space::new().height(2),
-        pacing_card,
-        Space::new().height(4),
-        text(format!(
-            "Per-Slide Pacing Breakdown ({})",
-            pacing.slides.len()
-        ))
-        .size(12)
-        .font(iced::Font {
-            weight: iced::font::Weight::Medium,
-            ..iced::Font::DEFAULT
-        })
-        .color(theme.text_secondary()),
-        scrollable(slides_pacing_col).height(Length::Fixed(190.0)),
-        Space::new().height(4),
-        text(format!("Diagnostic Issues ({})", issues.len()))
-            .size(12)
-            .font(iced::Font {
-                weight: iced::font::Weight::Medium,
-                ..iced::Font::DEFAULT
-            })
-            .color(theme.text_secondary()),
-        scrollable(issues_col).height(Length::Fixed(110.0)),
-        Space::new().height(6),
-        row![Space::new().width(Length::Fill), close_btn],
-    ]
-    .spacing(6);
-
-    let dialog_card = container(dialog_content)
-        .width(Length::Fixed(720.0))
-        .padding(20)
-        .style(move |_| theme::modal_dialog_style(theme));
-
-    container(dialog_card)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(move |_| theme::modal_backdrop_style(theme))
-        .into()
-}
-
-/// An executable command palette action entry
-#[derive(Debug, Clone)]
+/// One command palette entry.
+#[derive(Clone)]
 pub struct CommandPaletteAction {
     pub icon: &'static str,
     pub title: &'static str,
@@ -2312,7 +93,7 @@ pub struct CommandPaletteAction {
     pub message: Message,
 }
 
-/// Return all available actions registered in the Command Palette
+/// Return all available actions registered in the Command Palette.
 #[must_use]
 pub fn get_palette_actions() -> Vec<CommandPaletteAction> {
     vec![
@@ -2324,140 +105,182 @@ pub fn get_palette_actions() -> Vec<CommandPaletteAction> {
             message: Message::PlayPresentation,
         },
         CommandPaletteAction {
-            icon: "📋",
+            icon: "≡",
             title: "Generate Agenda / TOC Slide",
             shortcut: "",
             category: "Content",
             message: Message::GenerateAgendaSlide,
         },
         CommandPaletteAction {
-            icon: "📖",
+            icon: "?",
             title: "Typst & Slide Cheatsheet",
             shortcut: "F1",
             category: "Help",
             message: Message::OpenCheatsheetModal,
         },
         CommandPaletteAction {
-            icon: "🩺",
+            icon: "◎",
             title: "Audit Deck Health & Pacing",
             shortcut: "Alt+H",
             category: "Diagnostics",
             message: Message::OpenPresentationHealthModal,
         },
         CommandPaletteAction {
-            icon: "📤",
-            title: "Export Presentation...",
+            icon: "⇪",
+            title: "Export Presentation…",
             shortcut: "Ctrl+E",
             category: "File",
             message: Message::OpenExportDialog,
         },
         CommandPaletteAction {
-            icon: "📁",
-            title: "Open Presentation...",
+            icon: "◫",
+            title: "Open / Import Presentation…",
             shortcut: "Ctrl+O",
             category: "File",
             message: Message::OpenDocumentDialog,
         },
         CommandPaletteAction {
-            icon: "📄",
+            icon: "▣",
+            title: "Import Image into Slide…",
+            shortcut: "",
+            category: "Insert",
+            message: Message::ImportImage,
+        },
+        CommandPaletteAction {
+            icon: "◐",
+            title: "Edit Slide Background…",
+            shortcut: "",
+            category: "Format",
+            message: Message::OpenBackgroundModal,
+        },
+        CommandPaletteAction {
+            icon: "▢",
+            title: "Wrap Selected Block with Background…",
+            shortcut: "",
+            category: "Format",
+            message: Message::OpenElementBackgroundModal,
+        },
+        CommandPaletteAction {
+            icon: "❐",
+            title: "New Editor Window",
+            shortcut: "Ctrl+Shift+N",
+            category: "File",
+            message: Message::NewWindow(None),
+        },
+        CommandPaletteAction {
+            icon: "＋",
             title: "New Presentation",
             shortcut: "Ctrl+N",
             category: "File",
             message: Message::NewDocument,
         },
         CommandPaletteAction {
-            icon: "💾",
+            icon: "⤓",
             title: "Save Presentation",
             shortcut: "Ctrl+S",
             category: "File",
             message: Message::SaveDocument,
         },
         CommandPaletteAction {
-            icon: "🔍",
+            icon: "⌕",
             title: "Search and Replace",
             shortcut: "Ctrl+F",
             category: "Edit",
             message: Message::OpenSearchModal,
         },
         CommandPaletteAction {
-            icon: "🌓",
+            icon: "☾",
             title: "Toggle Editor Dark / Light Theme",
             shortcut: "",
             category: "View",
             message: Message::ToggleTheme,
         },
         CommandPaletteAction {
-            icon: "📂",
+            icon: "◑",
+            title: "Set Presentation Theme: Light",
+            shortcut: "",
+            category: "Format",
+            message: Message::SetDeckTheme("light".to_string()),
+        },
+        CommandPaletteAction {
+            icon: "◐",
+            title: "Set Presentation Theme: Dark",
+            shortcut: "",
+            category: "Format",
+            message: Message::SetDeckTheme("dark".to_string()),
+        },
+        CommandPaletteAction {
+            icon: "◧",
             title: "Toggle Outline Sidebar",
             shortcut: "Ctrl+B",
             category: "View",
             message: Message::ToggleSidebar,
         },
         CommandPaletteAction {
-            icon: "🔍",
+            icon: "⌖",
             title: "Reset Zoom to 100%",
             shortcut: "Ctrl+0",
             category: "View",
             message: Message::ResetZoom,
         },
         CommandPaletteAction {
-            icon: "➕",
+            icon: "＋",
             title: "Zoom In",
             shortcut: "Ctrl+=",
             category: "View",
             message: Message::ZoomIn,
         },
         CommandPaletteAction {
-            icon: "➖",
+            icon: "−",
             title: "Zoom Out",
             shortcut: "Ctrl+-",
             category: "View",
             message: Message::ZoomOut,
         },
         CommandPaletteAction {
-            icon: "⏱️",
+            icon: "◷",
             title: "Cycle Speaking Pace (100 / 130 / 160 WPM)",
             shortcut: "",
             category: "Pacing",
             message: Message::CycleSpeakingPace,
         },
         CommandPaletteAction {
-            icon: "➕",
+            icon: "＋",
             title: "Insert New Slide",
             shortcut: "",
             category: "Content",
             message: Message::InsertSlide,
         },
         CommandPaletteAction {
-            icon: "📄",
+            icon: "⧉",
             title: "Duplicate Current Slide",
             shortcut: "Ctrl+D",
             category: "Content",
             message: Message::DuplicateActiveSlide,
         },
         CommandPaletteAction {
-            icon: "🗑️",
+            icon: "✕",
             title: "Delete Current Slide",
             shortcut: "",
             category: "Content",
             message: Message::DeleteActiveSlide,
         },
         CommandPaletteAction {
-            icon: "🎨",
+            icon: "▦",
             title: "Open Template Library",
             shortcut: "",
             category: "Insert",
             message: Message::OpenTemplateLibraryModal,
         },
         CommandPaletteAction {
-            icon: "🔤",
+            icon: "Aa",
             title: "Font Selector",
             shortcut: "",
             category: "Format",
             message: Message::OpenFontModal,
         },
         CommandPaletteAction {
-            icon: "📐",
+            icon: "⊞",
             title: "Configure Header & Footer",
             shortcut: "",
             category: "Format",
@@ -2466,596 +289,4601 @@ pub fn get_palette_actions() -> Vec<CommandPaletteAction> {
     ]
 }
 
-/// Render the Command Palette modal with fuzzy search
-#[must_use]
-pub fn view_command_palette_modal<'a>(
+fn field(
     theme: AppTheme,
-    query: &'a str,
-    selected_idx: usize,
-) -> Element<'a, Message> {
-    let all_actions = get_palette_actions();
-    let q_lower = query.trim().to_lowercase();
-    let filtered_actions: Vec<&CommandPaletteAction> = all_actions
-        .iter()
-        .filter(|a| {
-            if q_lower.is_empty() {
-                true
-            } else {
-                a.title.to_lowercase().contains(&q_lower)
-                    || a.category.to_lowercase().contains(&q_lower)
-                    || a.shortcut.to_lowercase().contains(&q_lower)
-            }
-        })
-        .collect();
-
-    let search_bar = text_input("Type a command or search action (ESC to cancel)...", query)
-        .on_input(Message::CommandPaletteQueryChanged)
-        .on_submit(Message::CommandPaletteExecute)
-        .padding(10)
-        .size(13);
-
-    let mut action_rows = column![].spacing(4);
-
-    if filtered_actions.is_empty() {
-        action_rows = action_rows.push(
-            container(
-                text("No matching commands found.")
-                    .size(12)
-                    .color(theme.text_muted()),
-            )
-            .padding(16),
+    label: &str,
+    inputs: &ModalInputs<'_>,
+    key: &str,
+    hint: Option<&str>,
+) -> AnyElement {
+    let mut col = div().flex().flex_col().gap_1().flex_1().min_w(px(0.0));
+    col = col.child(section_label(label.to_string(), theme));
+    if let Some(state) = inputs.input(key) {
+        col = col.child(text_input(state));
+    }
+    if let Some(hint) = hint {
+        col = col.child(
+            div()
+                .text_size(px(10.0))
+                .text_color(theme.text_muted())
+                .child(hint.to_string()),
         );
-    } else {
-        for (i, action) in filtered_actions.iter().enumerate() {
-            let is_selected = i == selected_idx.min(filtered_actions.len().saturating_sub(1));
-            let category_badge = container(text(action.category).size(9).color(theme.text_muted()))
-                .padding([2, 5])
-                .style(move |_| {
-                    container::Style {
-                        background: Some(iced::Background::Color(theme.bg_subtle())),
-                        border: iced::border::rounded(3.0),
-                        ..container::Style::default()
-                    }
-                });
+    }
+    col.into_any_element()
+}
 
-            let shortcut_badge = if action.shortcut.is_empty() {
-                Element::from(Space::new())
-            } else {
-                container(text(action.shortcut).size(10).color(theme.text_secondary()))
-                    .padding([2, 6])
-                    .style(move |_| {
-                        container::Style {
-                            background: Some(iced::Background::Color(theme.bg_subtle())),
-                            border: iced::border::rounded(3.0),
-                            ..container::Style::default()
-                        }
-                    })
-                    .into()
-            };
+fn textarea_field(
+    theme: AppTheme,
+    label: &str,
+    inputs: &ModalInputs<'_>,
+    key: &str,
+    height: f32,
+) -> AnyElement {
+    let mut col = div().flex().flex_col().gap_1().flex_1().min_w(px(0.0));
+    col = col.child(section_label(label.to_string(), theme));
+    if let Some(state) = inputs.textarea(key) {
+        col = col.child(Textarea::new(state).h(px(height)).w_full().bordered(true));
+    }
+    col.into_any_element()
+}
 
-            let item_row = row![
-                text(action.icon).size(13).color(theme.accent()),
-                Space::new().width(8),
-                text(action.title).size(12).color(if is_selected {
-                    theme.accent()
-                } else {
-                    theme.text_primary()
+fn toggle_checkbox(
+    id: impl Into<gpui::ElementId>,
+    label: &str,
+    checked: bool,
+    theme: AppTheme,
+    dispatch: &Dispatcher,
+    make_msg: impl Fn(bool) -> Message + 'static,
+) -> AnyElement {
+    let d = dispatch.clone();
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(
+            Checkbox::new(id)
+                .checked(checked)
+                .label(label.to_string())
+                .on_click(move |next, window, cx| {
+                    d.send(make_msg(*next), window, cx);
                 }),
-                Space::new().width(8),
-                category_badge,
-                Space::new().width(Length::Fill),
-                shortcut_badge,
-            ]
-            .align_y(Alignment::Center)
-            .padding([8, 12]);
+        )
+        .text_size(px(11.5))
+        .text_color(theme.text_secondary())
+        .into_any_element()
+}
 
-            let act_msg = action.message.clone();
-            let action_btn = button(item_row)
-                .width(Length::Fill)
-                .style(move |_t, _s| {
-                    if is_selected {
-                        button::Style {
-                            background: Some(iced::Background::Color(
-                                theme.accent().scale_alpha(0.14),
-                            )),
-                            border: iced::Border {
-                                color: theme.accent().scale_alpha(0.6),
-                                width: 1.0,
-                                radius: iced::border::Radius::from(6.0),
-                            },
-                            ..button::Style::default()
-                        }
-                    } else {
-                        button::Style {
-                            background: Some(iced::Background::Color(theme.bg_card())),
-                            border: iced::Border {
-                                color: theme.border_color().scale_alpha(0.3),
-                                width: 1.0,
-                                radius: iced::border::Radius::from(6.0),
-                            },
-                            ..button::Style::default()
-                        }
+fn actions_row(content: impl IntoElement) -> AnyElement {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_end()
+        .gap_2()
+        .w_full()
+        .pt_1()
+        .child(content)
+        .into_any_element()
+}
+
+/// Render the active modal, if any.
+#[must_use]
+pub fn render_modal(
+    app: &SlideEditorApp,
+    inputs: &ModalInputs<'_>,
+    dispatch: &Dispatcher,
+) -> Option<AnyElement> {
+    let theme = app.theme;
+    let modal = app.active_modal.as_ref()?;
+
+    let content: AnyElement = match modal {
+        | ActiveModal::Export => render_export_modal(app, inputs, dispatch),
+        | ActiveModal::Open => render_open_modal(app, inputs, dispatch),
+        | ActiveModal::ErrorDetails(diag) => render_error_modal(theme, diag, dispatch),
+        | ActiveModal::ComplexElement(modal) => {
+            render_complex_modal(theme, modal, inputs, dispatch)
+        },
+        | ActiveModal::SlideTransition {
+            slide_idx,
+            current_transition,
+            ..
+        } => {
+            render_slide_transition_modal(
+                theme,
+                *slide_idx,
+                current_transition.as_deref(),
+                dispatch,
+            )
+        },
+        | ActiveModal::ElementTransition {
+            slide_idx,
+            block_idx,
+            order,
+            effect,
+            is_existing,
+        } => {
+            render_element_transition_modal(
+                theme,
+                *slide_idx,
+                *block_idx,
+                *order,
+                effect,
+                *is_existing,
+                dispatch,
+            )
+        },
+        | ActiveModal::MoveBlockToSlide {
+            from_slide_idx,
+            range,
+            block_label,
+            ..
+        } => render_move_block_modal(app, *from_slide_idx, range.clone(), block_label, dispatch),
+        | ActiveModal::SlideContextMenu { slide_idx, .. } => {
+            render_slide_context_menu(app, *slide_idx, dispatch)
+        },
+        | ActiveModal::BlockContextMenu {
+            slide_idx,
+            block_idx,
+            range,
+            block_label,
+            block_id,
+            ..
+        } => {
+            render_block_context_menu(
+                app,
+                *slide_idx,
+                *block_idx,
+                range.clone(),
+                block_label,
+                block_id,
+                dispatch,
+            )
+        },
+        | ActiveModal::FontSelector {
+            search_query,
+            current_font,
+            is_inline,
+            selected_text,
+        } => {
+            render_font_selector_modal(
+                theme,
+                inputs,
+                search_query,
+                current_font,
+                *is_inline,
+                selected_text.as_deref(),
+                dispatch,
+            )
+        },
+        | ActiveModal::HeaderFooter {
+            header_enabled,
+            header_left,
+            header_right,
+            footer_enabled,
+            footer_left,
+            footer_right_mode,
+            footer_right_custom,
+        } => {
+            render_header_footer_modal(
+                theme,
+                inputs,
+                *header_enabled,
+                header_left,
+                header_right,
+                *footer_enabled,
+                footer_left,
+                *footer_right_mode,
+                footer_right_custom,
+                dispatch,
+            )
+        },
+        | ActiveModal::TemplateLibrary => render_template_library_modal(theme, dispatch),
+        | ActiveModal::PresentationHealth(issues, pacing) => {
+            render_health_modal(theme, issues, pacing, dispatch)
+        },
+        | ActiveModal::CommandPalette { query, selected_idx } => {
+            render_command_palette_modal(theme, inputs, query, *selected_idx, dispatch)
+        },
+        | ActiveModal::RecoveryDraft { draft_content } => {
+            render_recovery_modal(theme, draft_content, dispatch)
+        },
+        | ActiveModal::Cheatsheet => render_cheatsheet_modal(theme, dispatch),
+        | ActiveModal::GeneratedMnemonic(mnemonic) => {
+            render_mnemonic_modal(theme, mnemonic, dispatch)
+        },
+        | ActiveModal::UnsavedChangesConfirm { target_window_id } => {
+            render_unsaved_modal(app, *target_window_id, dispatch)
+        },
+        | ActiveModal::Background(state) => render_background_modal(theme, state, inputs, dispatch),
+    };
+
+    Some(content)
+}
+
+fn render_export_modal(
+    app: &SlideEditorApp,
+    inputs: &ModalInputs<'_>,
+    dispatch: &Dispatcher,
+) -> AnyElement {
+    let theme = app.theme;
+    let formats = [
+        (ExportFormat::Pdf, "PDF", "Vector document"),
+        (ExportFormat::Png, "PNG", "Slide images"),
+        (ExportFormat::Svg, "SVG", "Vector slides"),
+        (ExportFormat::Html, "HTML", "Standalone web deck"),
+        (ExportFormat::SlidePackage, "Slide", "Shareable package"),
+    ];
+    let mut format_row = div().flex().flex_row().flex_wrap().gap_1();
+    for (fmt, label, _hint) in formats {
+        format_row = format_row.child(chip_button(
+            ("export-fmt", fmt as usize),
+            label,
+            app.export_format == fmt,
+            dispatch,
+            Message::SelectExportFormat(fmt),
+        ));
+    }
+
+    let path_row = div()
+        .flex()
+        .flex_row()
+        .items_end()
+        .gap_2()
+        .w_full()
+        .child(field(
+            theme,
+            "OUTPUT PATH",
+            inputs,
+            "export_path",
+            Some("Choose where the exported file or folder will be written."),
+        ))
+        .child(secondary_button(
+            "export-browse",
+            "Browse…",
+            dispatch,
+            Message::BrowseExportPath,
+        ));
+
+    let mut content = div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .w_full()
+        .child(section_label("FORMAT", theme))
+        .child(format_row)
+        .child(path_row);
+
+    if app.export_format == ExportFormat::Png {
+        let mut scales = div().flex().flex_row().gap_1();
+        for scale in [1.0_f32, 2.0, 3.0] {
+            scales = scales.child(chip_button(
+                ("png-scale", (scale * 10.0) as usize),
+                format!("{}x", scale as u32),
+                (app.export_png_scale - scale).abs() < 0.01,
+                dispatch,
+                Message::SelectPngScale(scale),
+            ));
+        }
+        content = content.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(section_label("PNG RESOLUTION", theme))
+                .child(scales),
+        );
+    }
+
+    if matches!(
+        app.export_format,
+        ExportFormat::Png | ExportFormat::Svg | ExportFormat::Html
+    ) {
+        let mut pages = div().flex().flex_row().items_center().gap_1();
+        pages = pages
+            .child(chip_button(
+                "export-pages-all",
+                "All slides",
+                app.export_page_selection == ExportPageSelection::All,
+                dispatch,
+                Message::SelectExportPageSelection(ExportPageSelection::All),
+            ))
+            .child(chip_button(
+                "export-pages-current",
+                "Current slide",
+                app.export_page_selection == ExportPageSelection::Current,
+                dispatch,
+                Message::SelectExportPageSelection(ExportPageSelection::Current),
+            ))
+            .child(chip_button(
+                "export-pages-custom",
+                "Custom range",
+                app.export_page_selection == ExportPageSelection::Custom,
+                dispatch,
+                Message::SelectExportPageSelection(ExportPageSelection::Custom),
+            ));
+        let mut page_box = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(section_label("PAGES", theme))
+            .child(pages);
+        if app.export_page_selection == ExportPageSelection::Custom {
+            page_box = page_box.child(field(
+                theme,
+                "PAGE RANGE",
+                inputs,
+                "export_custom_range",
+                Some("Examples: 1-3, 5 or 2,4,6"),
+            ));
+        }
+        content = content.child(page_box);
+    }
+
+    if app.export_format == ExportFormat::SlidePackage {
+        content = content.child(toggle_checkbox(
+            "export-include-source",
+            "Embed editable Typst source inside package",
+            app.export_include_source,
+            theme,
+            dispatch,
+            |_| Message::ToggleExportIncludeSource,
+        ));
+        content = content.child(toggle_checkbox(
+            "export-encrypt",
+            "Encrypt package with passphrase, mnemonic, or YubiKey PIV",
+            app.export_encrypt,
+            theme,
+            dispatch,
+            |_| Message::ToggleExportEncrypt,
+        ));
+        if app.export_encrypt {
+            let auth_modes = [
+                (slide_core::security::AuthMode::Passphrase, "Passphrase"),
+                (
+                    slide_core::security::AuthMode::Mnemonic,
+                    "Recovery mnemonic",
+                ),
+                (slide_core::security::AuthMode::Piv, "YubiKey PIV"),
+            ];
+            let mut mode_row = div().flex().flex_row().flex_wrap().gap_1();
+            for (mode, label) in auth_modes {
+                mode_row = mode_row.child(chip_button(
+                    ("export-auth", mode as usize),
+                    label,
+                    app.export_auth_mode == mode,
+                    dispatch,
+                    Message::SelectExportAuthMode(mode),
+                ));
+            }
+            content = content
+                .child(section_label("ENCRYPTION METHOD", theme))
+                .child(mode_row);
+            match app.export_auth_mode {
+                | slide_core::security::AuthMode::Passphrase => {
+                    content = content.child(field(
+                        theme,
+                        "PASSPHRASE",
+                        inputs,
+                        "export_passphrase",
+                        Some("Minimum 8 characters. Keep this secret safe."),
+                    ));
+                },
+                | slide_core::security::AuthMode::Mnemonic => {
+                    let mut words = div().flex().flex_row().gap_1();
+                    for count in [12_usize, 24] {
+                        words = words.child(chip_button(
+                            ("mnemonic-words", count),
+                            format!("{count} words"),
+                            app.export_mnemonic_words == count,
+                            dispatch,
+                            Message::SelectExportMnemonicWords(count),
+                        ));
                     }
-                })
-                .on_press(act_msg);
-
-            action_rows = action_rows.push(action_btn);
+                    content = content
+                        .child(section_label("MNEMONIC LENGTH", theme))
+                        .child(words)
+                        .child(field(
+                            theme,
+                            "CUSTOM MNEMONIC (OPTIONAL)",
+                            inputs,
+                            "export_custom_mnemonic",
+                            Some("Leave empty to generate a fresh BIP-39 mnemonic."),
+                        ));
+                },
+                | slide_core::security::AuthMode::Piv => {
+                    content = content.child(field(
+                        theme,
+                        "YUBIKEY USER PIN",
+                        inputs,
+                        "export_piv_pin",
+                        Some("6–8 digit PIV PIN. Leave empty to prompt on decrypt."),
+                    ));
+                },
+            }
         }
     }
 
-    let dialog_content = column![
-        row![
-            text("COMMAND PALETTE")
-                .size(13)
-                .color(theme.accent())
-                .font(iced::Font {
-                    weight: iced::font::Weight::Bold,
-                    ..iced::Font::DEFAULT
-                }),
-            Space::new().width(Length::Fill),
-            text("Ctrl+K / Ctrl+P").size(11).color(theme.text_muted()),
-        ]
-        .align_y(Alignment::Center),
-        Space::new().height(6),
-        search_bar,
-        Space::new().height(8),
-        scrollable(action_rows).height(Length::Fixed(320.0)),
-    ]
-    .spacing(4);
+    if let Some(status) = app.export_status.as_deref() {
+        content = content.child(
+            div()
+                .w_full()
+                .rounded(px(RADIUS_SM))
+                .bg(theme.bg_subtle())
+                .px_3()
+                .py_2()
+                .text_size(px(11.5))
+                .text_color(if status.starts_with("Export failed") {
+                    theme.danger()
+                } else {
+                    theme.success()
+                })
+                .child(status.to_string()),
+        );
+    }
 
-    let dialog_card = container(dialog_content)
-        .width(Length::Fixed(600.0))
-        .padding(18)
-        .style(move |_| theme::modal_dialog_style(theme));
+    content = content.child(actions_row(
+        div()
+            .flex()
+            .flex_row()
+            .gap_2()
+            .child(secondary_button(
+                "export-cancel",
+                "Cancel",
+                dispatch,
+                Message::CloseModal,
+            ))
+            .child(primary_button(
+                "export-run",
+                "Export",
+                dispatch,
+                Message::ExecuteExport,
+            )),
+    ));
 
-    container(dialog_card)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(move |_| theme::modal_backdrop_style(theme))
-        .into()
+    modal_shell(
+        "modal-export",
+        theme,
+        620.0,
+        "Export presentation",
+        Some(format!(
+            "Export “{}” to PDF, PNG, SVG, HTML, or an encrypted .slide package.",
+            app.doc.title
+        )),
+        dispatch,
+        Message::CloseModal,
+        content,
+    )
 }
 
-/// Render crash recovery draft restoration dialog
-#[must_use]
-pub fn view_recovery_draft_modal<'a>(
+fn render_open_modal(
+    app: &SlideEditorApp,
+    inputs: &ModalInputs<'_>,
+    dispatch: &Dispatcher,
+) -> AnyElement {
+    let theme = app.theme;
+    let path_row = div()
+        .flex()
+        .flex_row()
+        .items_end()
+        .gap_2()
+        .w_full()
+        .child(field(
+            theme,
+            "PRESENTATION PATH",
+            inputs,
+            "open_path",
+            Some("Enter a .typ, .slide, deck.json path, or a project folder."),
+        ))
+        .child(secondary_button(
+            "open-browse",
+            "Browse…",
+            dispatch,
+            Message::BrowseOpenPath,
+        ));
+
+    let mut content = div().flex().flex_col().gap_3().w_full().child(path_row);
+    if let Some(err) = app.open_error.as_deref() {
+        content = content.child(
+            div()
+                .w_full()
+                .rounded(px(RADIUS_SM))
+                .bg(theme.bg_subtle())
+                .px_3()
+                .py_2()
+                .text_size(px(11.5))
+                .text_color(theme.danger())
+                .child(err.to_string()),
+        );
+    }
+
+    if !app.recent_files.is_empty() {
+        let mut recent = div().flex().flex_col().gap_1().w_full();
+        for (idx, file) in app.recent_files.iter().take(8).enumerate() {
+            recent = recent.child(
+                div()
+                    .id(("recent-file", idx))
+                    .w_full()
+                    .rounded(px(6.0))
+                    .px_2()
+                    .py_2()
+                    .bg(theme.bg_subtle())
+                    .text_size(px(11.0))
+                    .text_color(theme.text_secondary())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.accent_soft()))
+                    .on_click({
+                        let d = dispatch.clone();
+                        let file = file.clone();
+                        move |_, window, cx| {
+                            d.send(Message::OpenRecentFile(file.clone()), window, cx);
+                        }
+                    })
+                    .child(file.clone()),
+            );
+        }
+        content = content
+            .child(section_label("RECENT FILES", theme))
+            .child(recent);
+    }
+
+    content = content.child(actions_row(
+        div()
+            .flex()
+            .flex_row()
+            .gap_2()
+            .child(secondary_button(
+                "open-cancel",
+                "Cancel",
+                dispatch,
+                Message::CloseModal,
+            ))
+            .child(primary_button(
+                "open-run",
+                "Open",
+                dispatch,
+                Message::ExecuteOpen,
+            )),
+    ));
+
+    modal_shell(
+        "modal-open",
+        theme,
+        580.0,
+        "Open presentation",
+        Some("Open a Typst source file, standalone .slide package, or deck.json.".to_string()),
+        dispatch,
+        Message::CloseModal,
+        content,
+    )
+}
+
+fn render_error_modal(
     theme: AppTheme,
-    draft_content: &'a str,
-) -> Element<'a, Message> {
-    let title = text("Session Recovery Draft Detected")
-        .size(17)
-        .color(theme.accent())
-        .font(iced::Font {
-            weight: iced::font::Weight::Bold,
-            ..iced::Font::DEFAULT
-        });
+    diag: &crate::compiler_bridge::CompilerDiagnostic,
+    dispatch: &Dispatcher,
+) -> AnyElement {
+    let mut content = div().flex().flex_col().gap_3().w_full().child(
+        div()
+            .w_full()
+            .rounded(px(RADIUS_SM))
+            .bg(theme.bg_subtle())
+            .border_l_2()
+            .border_color(theme.danger())
+            .px_3()
+            .py_2()
+            .text_size(px(12.5))
+            .text_color(theme.danger())
+            .child(diag.message.clone()),
+    );
+    if let Some(line) = diag.line {
+        content = content.child(
+            div()
+                .text_size(px(11.0))
+                .text_color(theme.text_secondary())
+                .child(format!("Reported at line {line}")),
+        );
+    }
+    if !diag.full_stderr.trim().is_empty() {
+        content = content.child(
+            div()
+                .id("modal-stderr-scroll")
+                .w_full()
+                .max_h(px(260.0))
+                .overflow_y_scroll()
+                .rounded(px(RADIUS_SM))
+                .bg(theme.code_bg())
+                .p_3()
+                .font_family("monospace")
+                .text_size(px(10.5))
+                .text_color(theme.text_secondary())
+                .child(diag.full_stderr.clone()),
+        );
+    }
+    let mut buttons = div().flex().flex_row().gap_2();
+    if let Some(fix) = diag.quick_fix.clone() {
+        buttons = buttons.child(primary_button(
+            "error-quickfix",
+            format!("Apply fix: {}", fix.label),
+            dispatch,
+            Message::ApplyQuickFix(fix),
+        ));
+    }
+    buttons = buttons.child(secondary_button(
+        "error-close",
+        "Close",
+        dispatch,
+        Message::CloseModal,
+    ));
+    content = content.child(actions_row(buttons));
 
-    let subtitle = text(
-        "Cargo Slide found an unsaved session recovery draft from a previous session.\n\
-         Would you like to restore your unsaved edits, or discard the draft and continue with the file on disk?",
+    modal_shell(
+        "modal-error",
+        theme,
+        640.0,
+        "Compilation error",
+        Some("Fix the Typst source and the preview will refresh automatically.".to_string()),
+        dispatch,
+        Message::CloseModal,
+        content,
     )
-    .size(13)
-    .color(theme.text_secondary());
-
-    let preview_box = container(
-        scrollable(
-            text(draft_content)
-                .size(11)
-                .color(theme.text_muted())
-                .font(iced::Font::MONOSPACE),
-        )
-        .height(Length::Fixed(180.0)),
-    )
-    .width(Length::Fill)
-    .padding(10)
-    .style(move |_| {
-        container::Style {
-            background: Some(Background::Color(theme.bg_subtle())),
-            border: iced::Border {
-                color: theme.border_color(),
-                width: 1.0,
-                radius: iced::border::Radius::from(6.0),
-            },
-            ..container::Style::default()
-        }
-    });
-
-    let restore_btn = button(
-        text("Restore Recovery Draft")
-            .size(12)
-            .color(iced::Color::WHITE),
-    )
-    .padding([8, 16])
-    .style(move |_t, _s| {
-        button::Style {
-            background: Some(Background::Color(theme.accent())),
-            border: iced::Border {
-                radius: iced::border::Radius::from(6.0),
-                ..iced::Border::default()
-            },
-            ..button::Style::default()
-        }
-    })
-    .on_press(Message::RestoreRecoveryDraft(draft_content.to_string()));
-
-    let discard_btn = button(text("Discard Draft").size(12).color(theme.danger()))
-        .padding([8, 16])
-        .style(move |_t, _s| {
-            button::Style {
-                background: Some(Background::Color(theme.bg_card())),
-                border: iced::Border {
-                    color: theme.danger().scale_alpha(0.5),
-                    width: 1.0,
-                    radius: iced::border::Radius::from(6.0),
-                },
-                ..button::Style::default()
-            }
-        })
-        .on_press(Message::DiscardRecoveryDraft);
-
-    let actions = row![discard_btn, Space::new().width(Length::Fill), restore_btn,]
-        .align_y(Alignment::Center);
-
-    let card = container(
-        column![
-            title,
-            Space::new().height(6),
-            subtitle,
-            Space::new().height(12),
-            text("Draft Preview:").size(11).color(theme.text_muted()),
-            preview_box,
-            Space::new().height(16),
-            actions,
-        ]
-        .spacing(4),
-    )
-    .width(Length::Fixed(560.0))
-    .padding(20)
-    .style(move |_| theme::modal_dialog_style(theme));
-
-    container(card)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(move |_| theme::modal_backdrop_style(theme))
-        .into()
 }
 
-/// Render the Typst & Slide Presentation Cheatsheet modal dialog
-#[must_use]
-pub fn view_cheatsheet_modal<'a>(theme: AppTheme) -> Element<'a, Message> {
-    let title = text("📖 Typst & Slide Cheatsheet")
-        .size(18)
-        .color(theme.text_primary());
+fn render_complex_modal(
+    theme: AppTheme,
+    modal: &ComplexElementModal,
+    inputs: &ModalInputs<'_>,
+    dispatch: &Dispatcher,
+) -> AnyElement {
+    let content: AnyElement = match &modal.state {
+        | ComplexModalState::Table {
+            cols,
+            col_spec,
+            has_header,
+            rows,
+            ..
+        } => {
+            let mut body = div().flex().flex_col().gap_3().w_full();
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_end()
+                    .gap_2()
+                    .w_full()
+                    .child(field(
+                        theme,
+                        "COLUMN SPECIFICATION",
+                        inputs,
+                        "tbl_colspec",
+                        Some(&format!("Current: {col_spec} · {cols} columns")),
+                    ))
+                    .child(secondary_button(
+                        "tbl-toggle-header",
+                        if *has_header {
+                            "Header on"
+                        } else {
+                            "Header off"
+                        },
+                        dispatch,
+                        Message::ModalTableToggleHeader,
+                    )),
+            );
 
-    let subtitle = text(
-        "Quick syntax reference for presentation slides, layouts, charts, math, and shortcuts.",
-    )
-    .size(13)
-    .color(theme.text_muted());
+            if *has_header {
+                let mut header_row = div().flex().flex_row().gap_2().w_full();
+                for c in 0..*cols {
+                    header_row = header_row.child(field(
+                        theme,
+                        &format!("HEADER {}", c + 1),
+                        inputs,
+                        &format!("tbl_header_{c}"),
+                        None,
+                    ));
+                }
+                body = body.child(header_row);
+            }
 
-    let section_header = |label: &'static str| text(label).size(13).color(theme.accent());
+            for (r_idx, row) in rows.iter().enumerate() {
+                let mut row_el = div().flex().flex_row().items_end().gap_2().w_full();
+                for c in 0..*cols {
+                    let _ = row.get(c);
+                    row_el = row_el.child(field(
+                        theme,
+                        &format!("R{} · C{}", r_idx + 1, c + 1),
+                        inputs,
+                        &format!("tbl_{r_idx}_{c}"),
+                        None,
+                    ));
+                }
+                row_el = row_el.child(ghost_button(
+                    ("tbl-del-row", r_idx),
+                    "✕",
+                    dispatch,
+                    Message::ModalTableDeleteRow(r_idx),
+                ));
+                body = body.child(row_el);
+            }
 
-    let item_row = |syntax: &'static str, description: &'static str| {
-        row![
-            container(text(syntax).size(12).color(theme.text_primary()))
-                .width(Length::Fixed(240.0))
-                .padding([4, 8])
-                .style(move |_| theme::code_block_container_style(theme)),
-            text(description).size(12).color(theme.text_secondary()),
-        ]
-        .spacing(12)
-        .align_y(Alignment::Center)
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(secondary_button(
+                        "tbl-add-row",
+                        "+ Row",
+                        dispatch,
+                        Message::ModalTableAddRow,
+                    ))
+                    .child(secondary_button(
+                        "tbl-add-col",
+                        "+ Column",
+                        dispatch,
+                        Message::ModalTableAddCol,
+                    ))
+                    .child(secondary_button(
+                        "tbl-del-col",
+                        "− Column",
+                        dispatch,
+                        Message::ModalTableDeleteCol(cols.saturating_sub(1)),
+                    )),
+            );
+            body.into_any_element()
+        },
+        | ComplexModalState::Chart {
+            title,
+            chart_type,
+            items,
+            ..
+        } => {
+            let types = [
+                ("bar", "Bar"),
+                ("line", "Line"),
+                ("area", "Area"),
+                ("pie", "Pie"),
+                ("donut", "Donut"),
+                ("scatter", "Scatter"),
+            ];
+            let mut type_row = div().flex().flex_row().flex_wrap().gap_1();
+            for (id, label) in types {
+                type_row = type_row.child(chip_button(
+                    format!("chart-type-{id}"),
+                    label,
+                    chart_type == id,
+                    dispatch,
+                    Message::ModalChartSetType(id.to_string()),
+                ));
+            }
+            let mut body = div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .w_full()
+                .child(section_label("CHART TYPE", theme))
+                .child(type_row)
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .w_full()
+                        .child(field(theme, "TITLE", inputs, "chart_title", None))
+                        .child(field(theme, "UNIT", inputs, "chart_unit", None))
+                        .child(field(theme, "PREFIX", inputs, "chart_prefix", None)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .w_full()
+                        .child(field(
+                            theme,
+                            "DATA SOURCE",
+                            inputs,
+                            "chart_source",
+                            Some("CSV, SQLite, or leave empty for inline data"),
+                        ))
+                        .child(field(theme, "SQL QUERY", inputs, "chart_sql", None))
+                        .child(field(theme, "DSL FILTER", inputs, "chart_dsl", None)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .w_full()
+                        .child(field(theme, "FORMAT", inputs, "chart_format", None))
+                        .child(field(theme, "HEIGHT", inputs, "chart_height", None)),
+                )
+                .child(section_label("DATA POINTS", theme));
+
+            for (i, (label, value)) in items.iter().enumerate() {
+                let _ = (label, value);
+                let mut row = div().flex().flex_row().items_end().gap_2().w_full();
+                row = row
+                    .child(field(
+                        theme,
+                        &format!("LABEL {}", i + 1),
+                        inputs,
+                        &format!("chart_item_label_{i}"),
+                        None,
+                    ))
+                    .child(field(
+                        theme,
+                        &format!("VALUE {}", i + 1),
+                        inputs,
+                        &format!("chart_item_value_{i}"),
+                        None,
+                    ))
+                    .child(ghost_button(
+                        ("chart-del-item", i),
+                        "✕",
+                        dispatch,
+                        Message::ModalChartDeleteItem(i),
+                    ));
+                body = body.child(row);
+            }
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap_1()
+                    .child(secondary_button(
+                        "chart-add-item",
+                        "+ Data point",
+                        dispatch,
+                        Message::ModalChartAddItem,
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme.text_muted())
+                            .child(format!("Chart title: {title}")),
+                    ),
+            );
+            body.into_any_element()
+        },
+        | ComplexModalState::Grid { columns, .. } => {
+            let mut body = div().flex().flex_col().gap_2().w_full();
+            for idx in 0..columns.len() {
+                let mut row = div().flex().flex_row().items_end().gap_2().w_full();
+                row = row
+                    .child(textarea_field(
+                        theme,
+                        &format!("COLUMN {}", idx + 1),
+                        inputs,
+                        &format!("grid_col_{idx}"),
+                        96.0,
+                    ))
+                    .child(ghost_button(
+                        ("grid-del-col", idx),
+                        "✕",
+                        dispatch,
+                        Message::ModalGridDeleteCol(idx),
+                    ));
+                body = body.child(row);
+            }
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(secondary_button(
+                        "grid-add-col",
+                        "+ Add column",
+                        dispatch,
+                        Message::ModalGridAddCol,
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme.text_muted())
+                            .child("Each column supports full Typst markup."),
+                    ),
+            );
+            body.into_any_element()
+        },
+        | ComplexModalState::Callout { title, body, .. } => {
+            let kinds = [
+                ("info", "Info"),
+                ("tip", "Tip"),
+                ("warning", "Warning"),
+                ("quote", "Quote"),
+                ("red", "Alert"),
+            ];
+            let mut kind_row = div().flex().flex_row().flex_wrap().gap_1();
+            for (id, label) in kinds {
+                kind_row = kind_row.child(ghost_button(
+                    format!("callout-kind-{id}"),
+                    label,
+                    dispatch,
+                    Message::ModalCalloutSetKind(id.to_string()),
+                ));
+            }
+            let colors = [
+                ("slide-colors.accent", "Indigo"),
+                ("slide-colors.accent-cyan", "Cyan"),
+                ("slide-colors.accent-orange", "Amber"),
+                ("slide-colors.accent-purple", "Violet"),
+                ("slide-colors.accent-red", "Red"),
+                ("slide-colors.accent-green", "Green"),
+            ];
+            let mut color_row = div().flex().flex_row().flex_wrap().gap_1();
+            for (value, label) in colors {
+                color_row = color_row.child(ghost_button(
+                    format!("callout-color-{value}"),
+                    label,
+                    dispatch,
+                    Message::ModalCalloutSetStrokeColor(value.to_string()),
+                ));
+            }
+            let _ = (title, body);
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .w_full()
+                .child(section_label("STYLE PRESET", theme))
+                .child(kind_row)
+                .child(section_label("ACCENT COLOR", theme))
+                .child(color_row)
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .w_full()
+                        .child(field(theme, "TITLE", inputs, "callout_title", None))
+                        .child({
+                            let parsed = BackgroundColor::from_typst(
+                                if let ComplexModalState::Callout { stroke_color, .. } =
+                                    &modal.state
+                                {
+                                    stroke_color.as_str()
+                                } else {
+                                    ""
+                                },
+                            );
+                            labeled_color_field(
+                                theme,
+                                "STROKE COLOR",
+                                "callout_stroke",
+                                "callout-stroke-pick",
+                                parsed.as_ref(),
+                                "#58a6ff",
+                                dispatch,
+                                ColorTarget::CalloutStroke,
+                                "Callout border color",
+                                parsed.is_some(),
+                                inputs,
+                            )
+                        }),
+                )
+                .child(textarea_field(theme, "BODY", inputs, "callout_body", 170.0))
+                .into_any_element()
+        },
+        | ComplexModalState::BoxBlock {
+            content,
+            fill,
+            stroke,
+            radius,
+            inset,
+            width,
+        } => {
+            let _ = (content, fill, stroke, radius, inset, width);
+            let presets = [
+                ("subtle", "Subtle"),
+                ("blue", "Blue"),
+                ("green", "Green"),
+                ("amber", "Amber"),
+                ("red", "Red"),
+                ("outline", "Outline"),
+            ];
+            let mut preset_row = div().flex().flex_row().flex_wrap().gap_1();
+            for (id, label) in presets {
+                preset_row = preset_row.child(ghost_button(
+                    format!("box-preset-{id}"),
+                    label,
+                    dispatch,
+                    Message::ModalBoxApplyPreset(id),
+                ));
+            }
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .w_full()
+                .child(section_label("STYLE PRESETS", theme))
+                .child(preset_row)
+                .child(textarea_field(
+                    theme,
+                    "CONTENT",
+                    inputs,
+                    "box_content",
+                    150.0,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .w_full()
+                        .child({
+                            let (fill_raw, stroke_raw) =
+                                if let ComplexModalState::BoxBlock { fill, stroke, .. } =
+                                    &modal.state
+                                {
+                                    (fill.as_str(), stroke.as_str())
+                                } else {
+                                    ("", "")
+                                };
+                            let fill_color = BackgroundColor::from_typst(fill_raw);
+                            let stroke_color = parse_stroke_typst(stroke_raw).1;
+                            let mut row =
+                                div().flex().flex_row().gap(px(4.0)).flex_1().min_w(px(0.0));
+                            row = row.child(labeled_color_field(
+                                theme,
+                                "FILL",
+                                "box_fill",
+                                "box-fill-pick",
+                                fill_color.as_ref(),
+                                "#f8fafc",
+                                dispatch,
+                                ColorTarget::BoxFill,
+                                "Box fill color",
+                                fill_color.is_some(),
+                                inputs,
+                            ));
+                            row = row.child(labeled_color_field(
+                                theme,
+                                "STROKE",
+                                "box_stroke",
+                                "box-stroke-pick",
+                                stroke_color.as_ref(),
+                                "#e2e8f0",
+                                dispatch,
+                                ColorTarget::BoxStroke,
+                                "Box border color",
+                                stroke_color.is_some(),
+                                inputs,
+                            ));
+                            row
+                        })
+                        .child(field(theme, "RADIUS", inputs, "box_radius", None)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .w_full()
+                        .child(field(theme, "INSET", inputs, "box_inset", None))
+                        .child(field(theme, "WIDTH", inputs, "box_width", None)),
+                )
+                .into_any_element()
+        },
+        | ComplexModalState::Link { url, label } => {
+            let _ = (url, label);
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .w_full()
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .w_full()
+                        .child(field(theme, "URL", inputs, "link_url", None))
+                        .child(field(theme, "LABEL", inputs, "link_label", None)),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(theme.text_muted())
+                        .child("External links open in the system browser."),
+                )
+                .into_any_element()
+        },
+        | ComplexModalState::TitleSlide {
+            title,
+            subtitle,
+            author,
+            date,
+            version,
+            institution,
+            extra_args,
+            body,
+        } => {
+            let _ = (title, subtitle, author, date, version, institution, body);
+            let mut body_el = div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .w_full()
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .w_full()
+                        .child(field(theme, "TITLE", inputs, "title_title", None))
+                        .child(field(theme, "SUBTITLE", inputs, "title_subtitle", None)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .w_full()
+                        .child(field(theme, "AUTHOR", inputs, "title_author", None))
+                        .child(field(
+                            theme,
+                            "INSTITUTION",
+                            inputs,
+                            "title_institution",
+                            None,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .w_full()
+                        .child(field(theme, "DATE", inputs, "title_date", None))
+                        .child(field(theme, "VERSION", inputs, "title_version", None)),
+                )
+                .child(section_label("ADDITIONAL ARGUMENTS", theme));
+            for i in 0..extra_args.len() {
+                let mut row = div().flex().flex_row().items_end().gap_2().w_full();
+                row = row
+                    .child(field(
+                        theme,
+                        &format!("KEY {}", i + 1),
+                        inputs,
+                        &format!("title_extra_key_{i}"),
+                        None,
+                    ))
+                    .child(field(
+                        theme,
+                        &format!("VALUE {}", i + 1),
+                        inputs,
+                        &format!("title_extra_val_{i}"),
+                        None,
+                    ))
+                    .child(ghost_button(
+                        ("title-del-arg", i),
+                        "✕",
+                        dispatch,
+                        Message::ModalTitleSlideRemoveExtraArg(i),
+                    ));
+                body_el = body_el.child(row);
+            }
+            body_el = body_el
+                .child(secondary_button(
+                    "title-add-arg",
+                    "+ Argument",
+                    dispatch,
+                    Message::ModalTitleSlideAddExtraArg,
+                ))
+                .child(textarea_field(
+                    theme,
+                    "ADDITIONAL BODY",
+                    inputs,
+                    "title_body",
+                    110.0,
+                ));
+            body_el.into_any_element()
+        },
+        | ComplexModalState::Badge {
+            label,
+            fill,
+            text_color,
+        } => {
+            let _ = (label, fill, text_color);
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .w_full()
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .w_full()
+                        .child(field(theme, "LABEL", inputs, "badge_label", None))
+                        .child({
+                            let (fill_raw, text_raw) =
+                                if let ComplexModalState::Badge { fill, text_color, .. } =
+                                    &modal.state
+                                {
+                                    (fill.as_str(), text_color.as_str())
+                                } else {
+                                    ("", "")
+                                };
+                            let fill_color = BackgroundColor::from_typst(fill_raw);
+                            let text_color = BackgroundColor::from_typst(text_raw);
+                            let mut row =
+                                div().flex().flex_row().gap(px(4.0)).flex_1().min_w(px(0.0));
+                            row = row.child(labeled_color_field(
+                                theme,
+                                "FILL",
+                                "badge_fill",
+                                "badge-fill-pick",
+                                fill_color.as_ref(),
+                                "#1f6feb",
+                                dispatch,
+                                ColorTarget::BadgeFill,
+                                "Badge fill color",
+                                fill_color.is_some(),
+                                inputs,
+                            ));
+                            row = row.child(labeled_color_field(
+                                theme,
+                                "TEXT COLOR",
+                                "badge_text_color",
+                                "badge-text-pick",
+                                text_color.as_ref(),
+                                "#ffffff",
+                                dispatch,
+                                ColorTarget::BadgeTextColor,
+                                "Badge text color",
+                                text_color.is_some(),
+                                inputs,
+                            ));
+                            row
+                        }),
+                )
+                .into_any_element()
+        },
+        | ComplexModalState::Video {
+            source,
+            caption,
+            duration,
+            quality,
+            style,
+            width,
+        } => {
+            let _ = (source, caption, duration, quality, style, width);
+            let qualities = [("720p", "720p"), ("1080p", "1080p"), ("4k", "4K")];
+            let mut q_row = div().flex().flex_row().gap_1();
+            for (id, label) in qualities {
+                q_row = q_row.child(ghost_button(
+                    format!("video-quality-{id}"),
+                    label,
+                    dispatch,
+                    Message::ModalVideoSetQuality(id.to_string()),
+                ));
+            }
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .w_full()
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .w_full()
+                        .child(field(theme, "SOURCE", inputs, "video_source", None))
+                        .child(field(theme, "CAPTION", inputs, "video_caption", None)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .w_full()
+                        .child(field(theme, "DURATION", inputs, "video_duration", None))
+                        .child(field(theme, "WIDTH", inputs, "video_width", None)),
+                )
+                .child(section_label("QUALITY", theme))
+                .child(q_row)
+                .into_any_element()
+        },
+        | ComplexModalState::Audio {
+            source,
+            is_player,
+            title,
+            artist,
+            autoplay,
+            loop_playback,
+            volume,
+            width,
+        } => {
+            let _ = (source, title, artist, width);
+            let mut content = div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .w_full()
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .w_full()
+                        .child(field(theme, "SOURCE", inputs, "audio_source", None))
+                        .child(field(theme, "TITLE", inputs, "audio_title", None)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .w_full()
+                        .child(field(theme, "ARTIST", inputs, "audio_artist", None))
+                        .child(field(theme, "WIDTH", inputs, "audio_width", None)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(chip_button(
+                            "audio-player",
+                            "Player controls",
+                            *is_player,
+                            dispatch,
+                            Message::ModalAudioSetIsPlayer(true),
+                        ))
+                        .child(chip_button(
+                            "audio-inline",
+                            "Inline",
+                            !*is_player,
+                            dispatch,
+                            Message::ModalAudioSetIsPlayer(false),
+                        ))
+                        .child(chip_button(
+                            "audio-autoplay",
+                            "Autoplay",
+                            *autoplay,
+                            dispatch,
+                            Message::ModalAudioToggleAutoplay,
+                        ))
+                        .child(chip_button(
+                            "audio-loop",
+                            "Loop",
+                            *loop_playback,
+                            dispatch,
+                            Message::ModalAudioToggleLoop,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(theme.text_secondary())
+                                .child(format!("Volume: {:.0}%", volume * 100.0)),
+                        )
+                        .child(ghost_button(
+                            "audio-vol-down",
+                            "−",
+                            dispatch,
+                            Message::ModalAudioSetVolume((volume - 0.1).clamp(0.0, 1.0)),
+                        ))
+                        .child(ghost_button(
+                            "audio-vol-up",
+                            "+",
+                            dispatch,
+                            Message::ModalAudioSetVolume((volume + 0.1).clamp(0.0, 1.0)),
+                        )),
+                );
+            content = content.child(actions_row(div().flex().flex_row().gap_2().child(
+                secondary_button(
+                    "audio-mute",
+                    "Mute",
+                    dispatch,
+                    Message::ModalAudioSetVolume(0.0),
+                ),
+            )));
+            content.into_any_element()
+        },
     };
 
-    let slides_section = column![
-        section_header("1. Slide Structure & Pacing"),
-        item_row(
-            "#title-slide(...)",
-            "Hero title slide (title, subtitle, author, date)"
-        ),
-        item_row(
-            "#slide(title: [...])[...]",
-            "Standard slide container with auto margin"
-        ),
-        item_row("#pagebreak()", "Explicit slide boundary / transition break"),
-        item_row(
-            "// [note]: Talking point",
-            "Speaker notes visible in HUD & presenter mode"
-        ),
-        item_row(
-            "#step(order: 1)[...]",
-            "In-slide progressive fragment reveal"
-        ),
-    ]
-    .spacing(6);
+    let callee = modal.callee.trim_start_matches('#');
+    let title = match callee {
+        | "table" => "Edit table",
+        | "chart" | "chart-bar" | "chart-pie" | "chart-line" | "plot" => "Edit chart",
+        | "grid" | "cols" | "columns" | "two-columns" => "Edit column grid",
+        | "callout" | "note" | "tip" | "warning" | "info" | "alert" | "quote" => "Edit callout",
+        | "box" | "block" | "rect" => "Edit box",
+        | "link" => "Edit link",
+        | "title-slide" => "Edit title slide",
+        | "badge" => "Edit badge",
+        | "video" => "Edit video",
+        | "audio" | "audio-player" => "Edit audio",
+        | _ => "Edit element",
+    };
 
-    let layout_section = column![
-        section_header("2. Layout & Presentation Components"),
-        item_row(
-            "#cols((1fr, 1fr))[...][...]",
-            "Multi-column horizontal side-by-side layout"
-        ),
-        item_row(
-            "#callout(title: [...])[...]",
-            "Accent callout box (info, warning, success, error)"
-        ),
-        item_row(
-            "#badge(\"Rust 2024\")",
-            "Pill tag badge with accent background"
-        ),
-        item_row(
-            "#metric(value: \"60 FPS\", label: \"...\")",
-            "Quantitative KPI metric highlight card"
-        ),
-        item_row(
-            "#code-window(title: \"main.rs\")[...]",
-            "macOS-style window frame around code"
-        ),
-        item_row(
-            "#chart(source: \"data.csv\", type: \"bar\")",
-            "Interactive chart (bar, line, pie, donut)"
-        ),
-        item_row(
-            "#video(source: \"demo.mp4\")",
-            "Video hotspot playable via mpv"
-        ),
-        item_row(
-            "#audio(source: \"bgm.mp3\")",
-            "Audio player hotspot / background music"
-        ),
-    ]
-    .spacing(6);
+    let footer = actions_row(
+        div()
+            .flex()
+            .flex_row()
+            .gap_2()
+            .child(secondary_button(
+                "complex-cancel",
+                "Cancel",
+                dispatch,
+                Message::CloseComplexModal,
+            ))
+            .child(primary_button(
+                "complex-apply",
+                "Apply changes",
+                dispatch,
+                Message::ApplyComplexModal,
+            )),
+    );
 
-    let typst_section = column![
-        section_header("3. Typst Typography & Markup"),
-        item_row("*bold text*", "Bold emphasis"),
-        item_row("_italic text_", "Italic emphasis"),
-        item_row("`code snippet`", "Inline monospace code"),
-        item_row("= Title / == Subtitle", "Headings level 1 through 3"),
-        item_row(
-            "- Item / + Numbered",
-            "Bullet lists and sequential numbered lists"
-        ),
-        item_row("$ E = m c^2 $", "Math equations & LaTeX-like formulas"),
-    ]
-    .spacing(6);
-
-    let shortcuts_section = column![
-        section_header("4. Essential Editor Shortcuts"),
-        item_row("F5", "Run presentation in full-screen player"),
-        item_row("F1", "Open this Cheatsheet modal"),
-        item_row("Ctrl+P / Cmd+P", "Open Command Palette search"),
-        item_row(
-            "Ctrl+E / Cmd+E",
-            "Export presentation (PDF, PNG, SVG, HTML, .slide)"
-        ),
-        item_row("Ctrl+S / Cmd+S", "Save document"),
-        item_row("Ctrl+B / Cmd+B", "Toggle outline sidebar"),
-        item_row("Alt+H", "Run presentation health audit & pacing inspection"),
-    ]
-    .spacing(6);
-
-    let content_col = column![
-        slides_section,
-        layout_section,
-        typst_section,
-        shortcuts_section,
-    ]
-    .spacing(14);
-
-    let close_btn = button(text("Close").size(13))
-        .style(move |_theme, _status| theme::subtle_button_style(theme, false))
-        .padding([8, 18])
-        .on_press(Message::CloseModal);
-
-    let dialog_content = column![
+    modal_shell(
+        "modal-complex",
+        theme,
+        720.0,
         title,
-        subtitle,
-        Space::new().height(8),
-        scrollable(content_col).height(Length::Fixed(400.0)),
-        Space::new().height(8),
-        row![Space::new().width(Length::Fill), close_btn],
-    ]
-    .spacing(8);
-
-    let dialog_card = container(dialog_content)
-        .width(Length::Fixed(680.0))
-        .padding(24)
-        .style(move |_| theme::modal_dialog_style(theme));
-
-    container(dialog_card)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(move |_| theme::modal_backdrop_style(theme))
-        .into()
+        Some(format!(
+            "Slide {} · structured properties update the Typst source directly.",
+            modal.slide_idx + 1
+        )),
+        dispatch,
+        Message::CloseComplexModal,
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .w_full()
+            .child(content)
+            .child(footer),
+    )
 }
 
-/// Render the modal displaying an auto-generated BIP-39 recovery mnemonic
-#[must_use]
-pub fn view_generated_mnemonic_modal<'a>(
+fn render_slide_transition_modal(
     theme: AppTheme,
-    mnemonic: &'a str,
-) -> Element<'a, Message> {
-    let title = text("Recovery Mnemonic Generated")
-        .size(18)
-        .color(theme.accent());
+    slide_idx: usize,
+    current: Option<&str>,
+    dispatch: &Dispatcher,
+) -> AnyElement {
+    let mut list = div().flex().flex_col().gap_2().w_full();
+    list = list.child(
+        div()
+            .id("transition-none")
+            .w_full()
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(if current.is_none() {
+                theme.accent()
+            } else {
+                theme.border_subtle()
+            })
+            .bg(if current.is_none() {
+                theme.accent_soft()
+            } else {
+                theme.bg_subtle()
+            })
+            .px_3()
+            .py_2()
+            .cursor_pointer()
+            .on_click({
+                let d = dispatch.clone();
+                move |_, window, cx| {
+                    d.send(Message::SelectTransition(None), window, cx);
+                }
+            })
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(theme.text_primary())
+                    .child("Inherit default transition"),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme.text_muted())
+                    .child("Use the presentation-level default for this slide."),
+            ),
+    );
+    for item in TRANSITIONS {
+        let selected = current == Some(item.id);
+        list = list.child(
+            div()
+                .id(format!("transition-{}", item.id))
+                .w_full()
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .border_color(if selected {
+                    theme.accent()
+                } else {
+                    theme.border_subtle()
+                })
+                .bg(if selected {
+                    theme.accent_soft()
+                } else {
+                    theme.bg_subtle()
+                })
+                .px_3()
+                .py_2()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .cursor_pointer()
+                .hover(|s| s.border_color(theme.accent()))
+                .on_click({
+                    let d = dispatch.clone();
+                    let id = item.id.to_string();
+                    move |_, window, cx| {
+                        d.send(Message::SelectTransition(Some(id.clone())), window, cx);
+                    }
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(if selected {
+                                    theme.accent()
+                                } else {
+                                    theme.text_primary()
+                                })
+                                .child(item.name),
+                        )
+                        .child(badge(item.badge, theme.text_muted(), theme.bg_elevated()))
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(theme.text_muted())
+                                .child(item.category),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(theme.text_secondary())
+                        .child(item.desc),
+                ),
+        );
+    }
 
-    let subtitle = text(
-        "Please write down and store this recovery mnemonic in a secure location. \
-         It is required to decrypt and view this presentation.",
-    )
-    .size(12)
-    .color(theme.text_secondary());
-
-    let words_box = container(text(mnemonic).size(13).color(theme.text_primary()))
-        .padding(14)
-        .width(Length::Fill)
-        .style(move |_| theme::code_block_container_style(theme));
-
-    let close_btn = button(text("I Have Recorded This Mnemonic (Close)").size(13))
-        .style(move |_theme, _status| theme::primary_button_style(theme))
-        .padding([8, 20])
-        .on_press(Message::CloseModal);
-
-    let dialog_content = column![
-        title,
-        subtitle,
-        Space::new().height(8),
-        words_box,
-        Space::new().height(12),
-        row![Space::new().width(Length::Fill), close_btn].align_y(Alignment::Center),
-    ]
-    .spacing(8);
-
-    let dialog_card = container(dialog_content)
-        .width(Length::Fixed(580.0))
-        .padding(24)
-        .style(move |_| theme::modal_dialog_style(theme));
-
-    container(dialog_card)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(move |_| theme::modal_backdrop_style(theme))
-        .into()
-}
-
-/// Render the Unsaved Changes Confirmation modal dialog when a window is closed
-#[must_use]
-pub fn view_unsaved_changes_modal<'a>(
-    theme: AppTheme,
-    doc_title: &'a str,
-    target_window_id: Option<iced::window::Id>,
-) -> Element<'a, Message> {
-    let warning_badge = container(
-        row![
-            text("⚠").size(14).color(theme.warning()),
-            text("Unsaved Changes / 未保存的修改")
-                .size(13)
-                .color(theme.warning())
-                .font(iced::Font {
-                    weight: iced::font::Weight::Bold,
-                    ..iced::Font::DEFAULT
-                }),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center),
-    )
-    .padding([4, 10])
-    .style(move |_| {
-        container::Style {
-            background: Some(Background::Color(theme.warning().scale_alpha(0.12))),
-            border: iced::Border {
-                color: theme.warning().scale_alpha(0.4),
-                width: 1.0,
-                radius: iced::border::Radius::from(6.0),
-            },
-            ..container::Style::default()
+    let current_owned = current.map(str::to_string);
+    let apply_this = {
+        let d = dispatch.clone();
+        let t = current_owned.clone();
+        move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+            d.send(
+                Message::ApplySlideTransition {
+                    slide_idx,
+                    transition: t.clone(),
+                    all_slides: false,
+                },
+                window,
+                cx,
+            );
         }
-    });
+    };
+    let apply_all = {
+        let d = dispatch.clone();
+        let t = current_owned;
+        move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+            d.send(
+                Message::ApplySlideTransition {
+                    slide_idx,
+                    transition: t.clone(),
+                    all_slides: true,
+                },
+                window,
+                cx,
+            );
+        }
+    };
 
-    let title = text(format!("Save changes to \"{doc_title}\" before closing?"))
-        .size(16)
-        .color(theme.text_primary())
-        .font(iced::Font {
-            weight: iced::font::Weight::Bold,
-            ..iced::Font::DEFAULT
+    let footer = actions_row(
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .child(secondary_button(
+                "transition-cancel",
+                "Cancel",
+                dispatch,
+                Message::CloseModal,
+            ))
+            .child(
+                gpui_component::button::Button::new("transition-apply-all")
+                    .label("Apply to all slides")
+                    .secondary()
+                    .small()
+                    .on_click(apply_all),
+            )
+            .child(
+                gpui_component::button::Button::new("transition-apply")
+                    .label("Apply to this slide")
+                    .primary()
+                    .small()
+                    .on_click(apply_this),
+            ),
+    );
+
+    modal_shell(
+        "modal-transition",
+        theme,
+        600.0,
+        format!("Slide {} transition", slide_idx + 1),
+        Some("Choose the animation played when entering this slide.".to_string()),
+        dispatch,
+        Message::CloseModal,
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .w_full()
+            .child(list)
+            .child(footer),
+    )
+}
+
+fn render_element_transition_modal(
+    theme: AppTheme,
+    slide_idx: usize,
+    block_idx: usize,
+    order: usize,
+    effect: &str,
+    is_existing: bool,
+    dispatch: &Dispatcher,
+) -> AnyElement {
+    let order_row = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .text_size(px(11.5))
+                .text_color(theme.text_secondary())
+                .child("Reveal step"),
+        )
+        .child(ghost_button(
+            "elem-order-dec",
+            "−",
+            dispatch,
+            Message::SetElementTransitionOrder(order.saturating_sub(1).max(1)),
+        ))
+        .child(badge(
+            format!("Step {order}"),
+            theme.accent(),
+            theme.accent_soft(),
+        ))
+        .child(ghost_button(
+            "elem-order-inc",
+            "+",
+            dispatch,
+            Message::SetElementTransitionOrder(order + 1),
+        ));
+
+    let mut effects = div().flex().flex_col().gap_1().w_full();
+    for &(id, name, desc) in ELEMENT_EFFECTS {
+        let selected = effect == id;
+        effects = effects.child(
+            div()
+                .id(format!("elem-effect-{id}"))
+                .w_full()
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .border_color(if selected {
+                    theme.accent()
+                } else {
+                    theme.border_subtle()
+                })
+                .bg(if selected {
+                    theme.accent_soft()
+                } else {
+                    theme.bg_subtle()
+                })
+                .px_3()
+                .py_2()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .cursor_pointer()
+                .hover(|s| s.border_color(theme.accent()))
+                .on_click({
+                    let d = dispatch.clone();
+                    let id = id.to_string();
+                    move |_, window, cx| {
+                        d.send(
+                            Message::SelectElementTransitionEffect(id.clone()),
+                            window,
+                            cx,
+                        );
+                    }
+                })
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(if selected {
+                            theme.accent()
+                        } else {
+                            theme.text_primary()
+                        })
+                        .child(name),
+                )
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(theme.text_muted())
+                        .child(desc),
+                ),
+        );
+    }
+
+    let mut footer_buttons =
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .child(secondary_button(
+                "elem-cancel",
+                "Cancel",
+                dispatch,
+                Message::CloseModal,
+            ));
+    if is_existing {
+        footer_buttons = footer_buttons.child(danger_button(
+            "elem-remove",
+            "Remove animation",
+            dispatch,
+            Message::RemoveElementTransition,
+        ));
+    }
+    footer_buttons = footer_buttons.child(primary_button(
+        "elem-apply",
+        "Apply animation",
+        dispatch,
+        Message::ApplyElementTransition,
+    ));
+
+    modal_shell(
+        "modal-element-transition",
+        theme,
+        560.0,
+        "Element step animation",
+        Some(format!(
+            "Slide {} · block {} · plays as step {order}.",
+            slide_idx + 1,
+            block_idx + 1
+        )),
+        dispatch,
+        Message::CloseModal,
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .w_full()
+            .child(order_row)
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .font_family("monospace")
+                    .text_color(theme.accent())
+                    .child(format!("#step({order}, effect: \"{effect}\")[ ... ]")),
+            )
+            .child(effects)
+            .child(actions_row(footer_buttons)),
+    )
+}
+
+fn render_move_block_modal(
+    app: &SlideEditorApp,
+    from_slide_idx: usize,
+    range: std::ops::Range<usize>,
+    block_label: &str,
+    dispatch: &Dispatcher,
+) -> AnyElement {
+    let theme = app.theme;
+    let total = app.doc.total_slides().max(1);
+    let mut list = div().flex().flex_col().gap_1().w_full();
+    for idx in 0..total {
+        let title = app
+            .slide_titles
+            .get(idx)
+            .cloned()
+            .unwrap_or_else(|| format!("Slide {}", idx + 1));
+        let is_current = idx == from_slide_idx;
+        list = list.child(
+            div()
+                .id(("move-target", idx))
+                .w_full()
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .border_color(theme.border_subtle())
+                .bg(theme.bg_subtle())
+                .px_3()
+                .py_2()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .cursor_pointer()
+                .hover(|s| s.border_color(theme.accent()))
+                .on_click({
+                    let d = dispatch.clone();
+                    let range = range.clone();
+                    move |_, window, cx| {
+                        d.send(
+                            Message::MoveBlockToSlide {
+                                from_slide_idx,
+                                block_range: range.clone(),
+                                to_slide_idx: idx,
+                            },
+                            window,
+                            cx,
+                        );
+                    }
+                })
+                .child(badge(
+                    format!("{}", idx + 1),
+                    theme.text_muted(),
+                    theme.bg_card(),
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(11.5))
+                        .text_color(theme.text_primary())
+                        .child(title),
+                )
+                .when(is_current, |this| {
+                    this.child(badge("CURRENT", theme.accent(), theme.accent_soft()))
+                }),
+        );
+    }
+
+    modal_shell(
+        "modal-move-block",
+        theme,
+        520.0,
+        format!("Move “{block_label}” to slide"),
+        Some(format!(
+            "Source: slide {}. Pick a destination slide.",
+            from_slide_idx + 1
+        )),
+        dispatch,
+        Message::CloseModal,
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .w_full()
+            .child(list)
+            .child(actions_row(secondary_button(
+                "move-cancel",
+                "Cancel",
+                dispatch,
+                Message::CloseModal,
+            ))),
+    )
+}
+
+fn popover_shell(
+    theme: AppTheme,
+    content: impl IntoElement,
+    dispatch: &Dispatcher,
+) -> AnyElement {
+    let d = dispatch.clone();
+    div()
+        .id("context-menu-backdrop")
+        .absolute()
+        .inset_0()
+        .occlude()
+        .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+            d.send(Message::CloseModal, window, cx);
+        })
+        .child(
+            div()
+                .id("context-menu-popover")
+                .absolute()
+                .top(px(150.0))
+                .right(px(16.0))
+                .w(px(300.0))
+                .max_h(relative(0.72))
+                .overflow_y_scroll()
+                .rounded(px(RADIUS_MD))
+                .bg(theme.bg_elevated())
+                .border_1()
+                .border_color(theme.border_color())
+                .shadow_lg()
+                .p(px(6.0))
+                .flex()
+                .flex_col()
+                .gap(px(1.0))
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(content),
+        )
+        .into_any_element()
+}
+
+fn render_slide_context_menu(
+    app: &SlideEditorApp,
+    slide_idx: usize,
+    dispatch: &Dispatcher,
+) -> AnyElement {
+    let theme = app.theme;
+    let total = app.doc.total_slides().max(1);
+    let mut menu = div().flex().flex_col().gap(px(2.0)).w_full();
+    menu = menu
+        .child(
+            div()
+                .px_2()
+                .py_1()
+                .text_size(px(10.0))
+                .text_color(theme.text_muted())
+                .child(format!("SLIDE {}", slide_idx + 1)),
+        )
+        .child(ghost_button(
+            "ctx-slide-select",
+            "Go to slide",
+            dispatch,
+            Message::SelectSlide(slide_idx),
+        ))
+        .child(ghost_button(
+            "ctx-slide-before",
+            "Insert slide before",
+            dispatch,
+            Message::InsertSlideAt(slide_idx),
+        ))
+        .child(ghost_button(
+            "ctx-slide-after",
+            "Insert slide after",
+            dispatch,
+            Message::InsertSlideAt(slide_idx + 1),
+        ))
+        .child(ghost_button(
+            "ctx-slide-dup",
+            "Duplicate slide",
+            dispatch,
+            Message::DuplicateSlide(slide_idx),
+        ))
+        .child(ghost_button(
+            "ctx-slide-up",
+            "Move slide up",
+            dispatch,
+            Message::MoveSlide {
+                from_idx: slide_idx,
+                to_idx: slide_idx.saturating_sub(1),
+            },
+        ))
+        .child(ghost_button(
+            "ctx-slide-down",
+            "Move slide down",
+            dispatch,
+            Message::MoveSlide {
+                from_idx: slide_idx,
+                to_idx: (slide_idx + 1).min(total.saturating_sub(1)),
+            },
+        ))
+        .child(ghost_button(
+            "ctx-slide-transition",
+            "Transition…",
+            dispatch,
+            Message::OpenTransitionModal(slide_idx),
+        ))
+        .child(danger_button(
+            "ctx-slide-delete",
+            "Delete slide",
+            dispatch,
+            Message::DeleteSlide(slide_idx),
+        ));
+    popover_shell(theme, menu, dispatch)
+}
+
+fn render_block_context_menu(
+    app: &SlideEditorApp,
+    slide_idx: usize,
+    block_idx: usize,
+    range: std::ops::Range<usize>,
+    block_label: &str,
+    block_id: &str,
+    dispatch: &Dispatcher,
+) -> AnyElement {
+    let theme = app.theme;
+    let block = app
+        .engine
+        .slides
+        .get(slide_idx)
+        .and_then(|s| s.blocks.get(block_idx));
+    let raw = block.map(|b| b.raw().to_string()).unwrap_or_default();
+    let is_func = matches!(block, Some(WysiwygBlock::FuncCall { .. }));
+    let callee = match block {
+        | Some(WysiwygBlock::FuncCall { callee, .. }) => callee.clone(),
+        | _ => String::new(),
+    };
+    let mut menu = div().flex().flex_col().gap(px(2.0)).w_full();
+    menu = menu
+        .child(
+            div()
+                .px_2()
+                .py_1()
+                .text_size(px(10.0))
+                .text_color(theme.text_muted())
+                .child(format!("{block_label} · BLOCK {}", block_idx + 1)),
+        )
+        .child(ghost_button(
+            "ctx-block-edit",
+            "Edit in place",
+            dispatch,
+            Message::ActivateBlock {
+                slide_idx,
+                id: block_id.to_string(),
+                range: range.clone(),
+                raw: raw.clone(),
+            },
+        ))
+        .when(is_func, |this| {
+            this.child(ghost_button(
+                "ctx-block-element",
+                "Edit element…",
+                dispatch,
+                Message::OpenComplexModal {
+                    slide_idx,
+                    block_id: block_id.to_string(),
+                    range: range.clone(),
+                    raw: raw.clone(),
+                    callee: callee.clone(),
+                },
+            ))
+        })
+        .child(ghost_button(
+            "ctx-block-raw",
+            "Toggle raw code",
+            dispatch,
+            Message::ToggleBlockRawCode(block_id.to_string()),
+        ))
+        .child(ghost_button(
+            "ctx-block-up",
+            "Move up",
+            dispatch,
+            Message::MoveBlockUp { slide_idx, block_idx },
+        ))
+        .child(ghost_button(
+            "ctx-block-down",
+            "Move down",
+            dispatch,
+            Message::MoveBlockDown { slide_idx, block_idx },
+        ))
+        .child(ghost_button(
+            "ctx-block-spacing-more",
+            "Increase spacing",
+            dispatch,
+            Message::AdjustBlockSpacing {
+                slide_idx,
+                block_idx,
+                delta_pt: 4,
+            },
+        ))
+        .child(ghost_button(
+            "ctx-block-spacing-less",
+            "Decrease spacing",
+            dispatch,
+            Message::AdjustBlockSpacing {
+                slide_idx,
+                block_idx,
+                delta_pt: -4,
+            },
+        ))
+        .child(ghost_button(
+            "ctx-block-dup",
+            "Duplicate block",
+            dispatch,
+            Message::DuplicateBlock(range.clone()),
+        ))
+        .child(ghost_button(
+            "ctx-block-transition",
+            "Step animation…",
+            dispatch,
+            Message::OpenElementTransitionModal { slide_idx, block_idx },
+        ))
+        .child(ghost_button(
+            "ctx-block-move-slide",
+            "Move to slide…",
+            dispatch,
+            Message::OpenMoveBlockModal {
+                from_slide_idx: slide_idx,
+                block_idx,
+                range: range.clone(),
+                block_label: block_label.to_string(),
+            },
+        ))
+        .child(danger_button(
+            "ctx-block-delete",
+            "Delete block",
+            dispatch,
+            Message::DeleteBlockAtRange(range),
+        ));
+    popover_shell(theme, menu, dispatch)
+}
+
+fn render_font_selector_modal(
+    theme: AppTheme,
+    inputs: &ModalInputs<'_>,
+    search_query: &str,
+    current_font: &str,
+    is_inline: bool,
+    selected_text: Option<&str>,
+    dispatch: &Dispatcher,
+) -> AnyElement {
+    let subtitle = if is_inline {
+        selected_text
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| {
+                format!(
+                    "Wrap selected text “{}” with #font(\"...\")[...].",
+                    truncate_chars(s, 32)
+                )
+            })
+            .unwrap_or_else(|| {
+                "Inserts inline #font(\"...\")[] into the current text block. Pick a font family."
+                    .to_string()
+            })
+    } else {
+        "Choose the presentation default font (#set text(font: ...)).".to_string()
+    };
+
+    let mut all_fonts: Vec<&slide_core::font::FontFamilyInfo> =
+        slide_core::font::get_system_fonts().values().collect();
+    all_fonts.sort_by(|a, b| a.name.cmp(&b.name));
+    let q = search_query.trim().to_lowercase();
+    let filtered: Vec<_> = all_fonts
+        .into_iter()
+        .filter(|f| q.is_empty() || f.name.to_lowercase().contains(&q))
+        .collect();
+
+    let mut list = div()
+        .id("font-list-scroll")
+        .w_full()
+        .h(px(280.0))
+        .overflow_y_scroll()
+        .rounded(px(RADIUS_MD))
+        .bg(theme.bg_subtle())
+        .p_2()
+        .flex()
+        .flex_col()
+        .gap_1();
+    for font in filtered {
+        let is_current = font.name.eq_ignore_ascii_case(current_font);
+        let name = font.name.clone();
+        let name_for_primary = name.clone();
+        let name_for_alt = name.clone();
+        let primary_msg = if is_inline {
+            Message::ApplyInlineFont(name_for_primary)
+        } else {
+            Message::SelectFont(name_for_primary)
+        };
+        let alt_msg = if is_inline {
+            Message::SelectFont(name_for_alt)
+        } else {
+            Message::ApplyInlineFont(name_for_alt)
+        };
+        let d = dispatch.clone();
+        let d2 = dispatch.clone();
+        let font_row_id = format!("font-row-{}", font.name);
+        let font_name_id = format!("font-name-{}", font.name);
+        list = list.child(
+            div()
+                .id(font_row_id)
+                .w_full()
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(if is_current {
+                    theme.accent()
+                } else {
+                    theme.border_subtle()
+                })
+                .bg(if is_current {
+                    theme.accent_soft()
+                } else {
+                    theme.bg_card()
+                })
+                .px_2()
+                .py_2()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .id(font_name_id)
+                        .flex_1()
+                        .text_size(px(12.0))
+                        .text_color(if is_current {
+                            theme.accent()
+                        } else {
+                            theme.text_primary()
+                        })
+                        .child(name)
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| {
+                            d.send(primary_msg.clone(), window, cx);
+                        }),
+                )
+                .child(
+                    gpui_component::button::Button::new(("font-alt", name_for_alt_len(&font.name)))
+                        .label(if is_inline {
+                            "Set default"
+                        } else {
+                            "+ Inline"
+                        })
+                        .ghost()
+                        .small()
+                        .on_click(move |_, window, cx| {
+                            d2.send(alt_msg.clone(), window, cx);
+                        }),
+                )
+                .when(is_current, |this| {
+                    this.child(badge("ACTIVE", gpui::rgb(0xffffff).into(), theme.accent()))
+                }),
+        );
+    }
+
+    let content = div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .w_full()
+        .child(field(
+            theme,
+            "SEARCH FONTS",
+            inputs,
+            "font_search",
+            Some("Search installed font families by name."),
+        ))
+        .child(list)
+        .child(actions_row(secondary_button(
+            "font-close",
+            "Close",
+            dispatch,
+            Message::CloseModal,
+        )));
+
+    modal_shell(
+        "modal-font",
+        theme,
+        540.0,
+        if is_inline {
+            "Apply font to text"
+        } else {
+            "Choose presentation font"
+        },
+        Some(subtitle),
+        dispatch,
+        Message::CloseModal,
+        content,
+    )
+}
+
+fn name_for_alt_len(name: &str) -> usize {
+    name.len()
+}
+
+fn truncate_chars(
+    text: &str,
+    max: usize,
+) -> String {
+    if text.chars().count() <= max {
+        text.to_string()
+    } else {
+        let mut s: String = text.chars().take(max.saturating_sub(3)).collect();
+        s.push_str("...");
+        s
+    }
+}
+
+fn render_header_footer_modal(
+    theme: AppTheme,
+    inputs: &ModalInputs<'_>,
+    header_enabled: bool,
+    header_left: &str,
+    header_right: &str,
+    footer_enabled: bool,
+    footer_left: &str,
+    footer_right_mode: usize,
+    footer_right_custom: &str,
+    dispatch: &Dispatcher,
+) -> AnyElement {
+    let mut content = div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .w_full()
+        .child(toggle_checkbox(
+            "hf-header-enabled",
+            "Show header on slides",
+            header_enabled,
+            theme,
+            dispatch,
+            Message::ToggleHeaderEnabled,
+        ));
+
+    if header_enabled {
+        content = content.child(
+            div()
+                .flex()
+                .flex_row()
+                .gap_2()
+                .w_full()
+                .child(field(
+                    theme,
+                    "LEFT HEADER",
+                    inputs,
+                    "header_left",
+                    Some("e.g. Presentation topic"),
+                ))
+                .child(field(
+                    theme,
+                    "RIGHT HEADER",
+                    inputs,
+                    "header_right",
+                    Some("e.g. Chapter or date"),
+                )),
+        );
+    }
+
+    content = content.child(toggle_checkbox(
+        "hf-footer-enabled",
+        "Show footer on slides",
+        footer_enabled,
+        theme,
+        dispatch,
+        Message::ToggleFooterEnabled,
+    ));
+
+    if footer_enabled {
+        let mut modes = div().flex().flex_row().gap_1();
+        for (mode, label) in [(0usize, "Page number"), (1, "Custom text"), (2, "None")] {
+            modes = modes.child(chip_button(
+                ("hf-footer-mode", mode),
+                label,
+                footer_right_mode == mode,
+                dispatch,
+                Message::FooterRightModeChanged(mode),
+            ));
+        }
+        content = content
+            .child(field(
+                theme,
+                "LEFT FOOTER",
+                inputs,
+                "footer_left",
+                Some("Leave blank for an empty footer."),
+            ))
+            .child(section_label("RIGHT FOOTER", theme))
+            .child(modes);
+        if footer_right_mode == 1 {
+            content = content.child(field(
+                theme,
+                "CUSTOM RIGHT FOOTER",
+                inputs,
+                "footer_right_custom",
+                None,
+            ));
+        }
+    }
+
+    let preview_left = if header_enabled && !header_left.is_empty() {
+        header_left
+    } else {
+        "Header left"
+    };
+    let preview_right = if header_enabled && !header_right.is_empty() {
+        header_right
+    } else {
+        "Header right"
+    };
+    let preview_footer_left = if footer_enabled && !footer_left.is_empty() {
+        footer_left
+    } else if footer_enabled {
+        "Footer left"
+    } else {
+        ""
+    };
+    let preview_footer_right = if footer_enabled && footer_right_mode == 0 {
+        "1 / 10"
+    } else if footer_enabled && footer_right_mode == 1 {
+        footer_right_custom
+    } else {
+        ""
+    };
+
+    let preview = div()
+        .w_full()
+        .rounded(px(RADIUS_SM))
+        .bg(theme.bg_subtle())
+        .border_1()
+        .border_color(theme.border_subtle())
+        .p_3()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .justify_between()
+                .text_size(px(9.0))
+                .text_color(theme.text_muted())
+                .child(if header_enabled {
+                    preview_left.to_string()
+                } else {
+                    "Header off".to_string()
+                })
+                .child(if header_enabled {
+                    preview_right.to_string()
+                } else {
+                    String::new()
+                }),
+        )
+        .child(
+            div()
+                .h(px(44.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.0))
+                .bg(theme.bg_card())
+                .text_size(px(11.0))
+                .text_color(theme.text_muted())
+                .child("Slide content"),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .justify_between()
+                .text_size(px(9.0))
+                .text_color(theme.text_muted())
+                .child(if footer_enabled {
+                    preview_footer_left.to_string()
+                } else {
+                    "Footer off".to_string()
+                })
+                .child(preview_footer_right.to_string()),
+        );
+
+    content = content
+        .child(section_label("LAYOUT PREVIEW", theme))
+        .child(preview)
+        .child(actions_row(
+            div()
+                .flex()
+                .flex_row()
+                .gap_2()
+                .child(secondary_button(
+                    "hf-cancel",
+                    "Cancel",
+                    dispatch,
+                    Message::CloseModal,
+                ))
+                .child(primary_button(
+                    "hf-apply",
+                    "Apply to document",
+                    dispatch,
+                    Message::ApplyHeaderFooterSettings,
+                )),
+        ));
+
+    modal_shell(
+        "modal-header-footer",
+        theme,
+        560.0,
+        "Header & footer",
+        Some("Customize the top header and bottom footer on every slide.".to_string()),
+        dispatch,
+        Message::CloseModal,
+        content,
+    )
+}
+
+fn render_template_library_modal(
+    theme: AppTheme,
+    dispatch: &Dispatcher,
+) -> AnyElement {
+    let templates = [
+        (
+            "Title Hero",
+            "Hero title slide with subtitle, presenter name, and date.",
+            "TITLE",
+            0usize,
+        ),
+        (
+            "Two-Column Comparison",
+            "Side-by-side comparison cards for contrasting ideas.",
+            "LAYOUT",
+            1,
+        ),
+        (
+            "Three Feature Pillars",
+            "Three equal columns highlighting product pillars.",
+            "LAYOUT",
+            2,
+        ),
+        (
+            "Code & Commentary",
+            "Code block paired with explanatory bullets.",
+            "CODE",
+            3,
+        ),
+        (
+            "KPI Metrics",
+            "Three metric cards showing headline numbers.",
+            "DATA",
+            4,
+        ),
+        (
+            "Quote Spotlight",
+            "Centered quotation with attribution.",
+            "TEXT",
+            5,
+        ),
+        (
+            "Roadmap Timeline",
+            "Checklist-style phased roadmap.",
+            "PLAN",
+            6,
+        ),
+        (
+            "Closing Q&A",
+            "Thank-you slide with contact details.",
+            "CLOSING",
+            7,
+        ),
+    ];
+    let mut grid = div().w_full().flex().flex_row().flex_wrap().gap_2();
+    for (title, desc, tag, idx) in templates {
+        grid = grid.child(
+            div()
+                .id(("template", idx))
+                .w(px(244.0))
+                .rounded(px(RADIUS_MD))
+                .border_1()
+                .border_color(theme.border_subtle())
+                .bg(theme.bg_subtle())
+                .p_3()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(theme.text_primary())
+                                .child(title),
+                        )
+                        .child(badge(tag, theme.accent(), theme.accent_soft())),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .line_height(relative(1.4))
+                        .text_color(theme.text_secondary())
+                        .child(desc),
+                )
+                .child(secondary_button(
+                    ("template-insert", idx),
+                    "Insert slide",
+                    dispatch,
+                    Message::InsertTemplateSlide(idx),
+                )),
+        );
+    }
+
+    modal_shell(
+        "modal-templates",
+        theme,
+        620.0,
+        "Slide template library",
+        Some("Insert a pre-designed slide layout into the current deck.".to_string()),
+        dispatch,
+        Message::CloseModal,
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .w_full()
+            .child(grid)
+            .child(actions_row(secondary_button(
+                "templates-close",
+                "Close",
+                dispatch,
+                Message::CloseModal,
+            ))),
+    )
+}
+
+fn render_health_modal(
+    theme: AppTheme,
+    issues: &[slide_core::compiler::PresentationHealthIssue],
+    pacing: &slide_core::pacing::DeckPacingReport,
+    dispatch: &Dispatcher,
+) -> AnyElement {
+    let stats = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .gap_2()
+        .w_full()
+        .child(crate::ui::widgets::stat_pill(
+            "ESTIMATED TALK TIME",
+            format!("~{}", pacing.formatted_duration),
+            theme,
+        ))
+        .child(crate::ui::widgets::stat_pill(
+            "SLIDES",
+            format!(
+                "{} · avg {}s",
+                pacing.total_slides, pacing.avg_seconds_per_slide
+            ),
+            theme,
+        ))
+        .child(crate::ui::widgets::stat_pill(
+            "NOTES COVERAGE",
+            format!("{}%", pacing.notes_coverage_percent),
+            theme,
+        ))
+        .child(crate::ui::widgets::stat_pill(
+            "RHYTHM SCORE",
+            format!("{} / 100", pacing.rhythm_score),
+            theme,
+        ));
+
+    let mut content = div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .w_full()
+        .child(stats)
+        .child(
+            div()
+                .w_full()
+                .rounded(px(RADIUS_SM))
+                .bg(theme.bg_subtle())
+                .px_3()
+                .py_2()
+                .text_size(px(11.0))
+                .text_color(theme.text_secondary())
+                .child(format!(
+                    "Duration range: {} · {} optimal · {} dense · {} overloaded · {} brisk",
+                    pacing.duration_range,
+                    pacing.optimal_count,
+                    pacing.dense_count,
+                    pacing.overloaded_count,
+                    pacing.brisk_count
+                )),
+        )
+        .child(section_label(format!("ISSUES ({})", issues.len()), theme));
+
+    if issues.is_empty() {
+        content = content.child(
+            div()
+                .w_full()
+                .rounded(px(RADIUS_SM))
+                .bg(theme.bg_subtle())
+                .border_l_2()
+                .border_color(theme.success())
+                .px_3()
+                .py_2()
+                .text_size(px(11.5))
+                .text_color(theme.success())
+                .child("No structural or pacing issues found. Your deck looks healthy."),
+        );
+    } else {
+        let mut issue_list = div().flex().flex_col().gap_2().w_full();
+        for issue in issues.iter().take(20) {
+            let color = match issue.severity {
+                | slide_core::compiler::HealthSeverity::Error => theme.danger(),
+                | slide_core::compiler::HealthSeverity::Warning => theme.warning(),
+                | slide_core::compiler::HealthSeverity::Info => theme.accent_cyan(),
+            };
+            let label = match issue.severity {
+                | slide_core::compiler::HealthSeverity::Error => "ERROR",
+                | slide_core::compiler::HealthSeverity::Warning => "WARNING",
+                | slide_core::compiler::HealthSeverity::Info => "INFO",
+            };
+            let mut card = div()
+                .w_full()
+                .rounded(px(RADIUS_SM))
+                .bg(theme.bg_subtle())
+                .border_l_2()
+                .border_color(color)
+                .px_3()
+                .py_2()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(badge(label, color, theme.bg_card()))
+                        .when_some(issue.slide_index, |this, idx| {
+                            this.child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(theme.text_muted())
+                                    .child(format!("Slide {}", idx + 1)),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(theme.text_primary())
+                        .child(issue.message.clone()),
+                );
+            if let Some(suggestion) = issue.suggestion.as_deref() {
+                card = card.child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(theme.text_secondary())
+                        .child(suggestion.to_string()),
+                );
+            }
+            issue_list = issue_list.child(card);
+        }
+        content = content.child(issue_list);
+    }
+
+    if !pacing.checkpoint_recommendations.is_empty() {
+        content = content.child(
+            div()
+                .text_size(px(10.5))
+                .text_color(theme.text_secondary())
+                .child(format!(
+                    "Suggested checkpoint slides: {}",
+                    pacing
+                        .checkpoint_recommendations
+                        .iter()
+                        .map(|i| (i + 1).to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )),
+        );
+    }
+
+    content = content.child(actions_row(secondary_button(
+        "health-close",
+        "Close",
+        dispatch,
+        Message::CloseModal,
+    )));
+
+    modal_shell(
+        "modal-health",
+        theme,
+        660.0,
+        "Deck health & pacing",
+        Some("Audit slide density, speaker notes, and talk-time pacing.".to_string()),
+        dispatch,
+        Message::CloseModal,
+        content,
+    )
+}
+
+fn render_command_palette_modal(
+    theme: AppTheme,
+    inputs: &ModalInputs<'_>,
+    query: &str,
+    selected_idx: usize,
+    dispatch: &Dispatcher,
+) -> AnyElement {
+    let actions = get_palette_actions();
+    let q = query.trim().to_lowercase();
+    let filtered: Vec<(usize, &CommandPaletteAction)> = actions
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| {
+            q.is_empty()
+                || a.title.to_lowercase().contains(&q)
+                || a.category.to_lowercase().contains(&q)
+                || a.shortcut.to_lowercase().contains(&q)
+        })
+        .collect();
+
+    let mut list = div()
+        .id("palette-list-scroll")
+        .w_full()
+        .max_h(px(360.0))
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap(px(2.0));
+    for (filtered_idx, (orig_idx, action)) in filtered.iter().enumerate() {
+        let selected = filtered_idx == selected_idx;
+        let d = dispatch.clone();
+        let idx_val = filtered_idx;
+        list = list.child(
+            div()
+                .id(format!("palette-item-{orig_idx}"))
+                .w_full()
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(if selected {
+                    theme.accent()
+                } else {
+                    theme.border_subtle()
+                })
+                .bg(if selected {
+                    theme.accent_soft()
+                } else {
+                    theme.bg_card()
+                })
+                .px_2()
+                .py_2()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .cursor_pointer()
+                .hover(|s| s.border_color(theme.accent()))
+                .on_click(move |_, window, cx| {
+                    d.send(Message::CommandPaletteSelectIndex(idx_val), window, cx);
+                    d.send(Message::CommandPaletteExecute, window, cx);
+                })
+                .child(
+                    div()
+                        .w(px(22.0))
+                        .text_size(px(12.0))
+                        .text_color(theme.accent())
+                        .child(action.icon),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(12.0))
+                        .text_color(theme.text_primary())
+                        .child(action.title),
+                )
+                .child(badge(
+                    action.category,
+                    theme.text_muted(),
+                    theme.bg_subtle(),
+                ))
+                .when(!action.shortcut.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme.text_muted())
+                            .child(action.shortcut),
+                    )
+                }),
+        );
+    }
+    if filtered.is_empty() {
+        list = list.child(
+            div()
+                .py_6()
+                .flex()
+                .justify_center()
+                .text_size(px(11.5))
+                .text_color(theme.text_muted())
+                .child("No matching commands."),
+        );
+    }
+
+    let content = div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .w_full()
+        .child(field(
+            theme,
+            "COMMAND",
+            inputs,
+            "palette_query",
+            Some("Type a command, category, or shortcut."),
+        ))
+        .child(list)
+        .child(actions_row(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(theme.text_muted())
+                        .child("↑↓ select · Enter run · Esc close"),
+                )
+                .child(secondary_button(
+                    "palette-close",
+                    "Close",
+                    dispatch,
+                    Message::CloseModal,
+                ))
+                .child(primary_button(
+                    "palette-run",
+                    "Run",
+                    dispatch,
+                    Message::CommandPaletteExecute,
+                )),
+        ));
+
+    modal_shell(
+        "modal-palette",
+        theme,
+        600.0,
+        "Command palette",
+        Some("Run any editor command without leaving the keyboard.".to_string()),
+        dispatch,
+        Message::CloseModal,
+        content,
+    )
+}
+
+fn render_recovery_modal(
+    theme: AppTheme,
+    draft: &str,
+    dispatch: &Dispatcher,
+) -> AnyElement {
+    let preview = draft.chars().take(1200).collect::<String>();
+    let content = div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .w_full()
+        .child(
+            div()
+                .text_size(px(12.0))
+                .text_color(theme.text_secondary())
+                .child(
+                    "An unsaved recovery draft was found for this file. Restore it or discard it.",
+                ),
+        )
+        .child(
+            div()
+                .id("modal-stderr-scroll")
+                .w_full()
+                .max_h(px(260.0))
+                .overflow_y_scroll()
+                .rounded(px(RADIUS_SM))
+                .bg(theme.code_bg())
+                .p_3()
+                .font_family("monospace")
+                .text_size(px(10.5))
+                .text_color(theme.text_secondary())
+                .child(preview),
+        )
+        .child(actions_row(
+            div()
+                .flex()
+                .flex_row()
+                .gap_2()
+                .child(danger_button(
+                    "recovery-discard",
+                    "Discard draft",
+                    dispatch,
+                    Message::DiscardRecoveryDraft,
+                ))
+                .child(primary_button(
+                    "recovery-restore",
+                    "Restore draft",
+                    dispatch,
+                    Message::RestoreRecoveryDraft(draft.to_string()),
+                )),
+        ));
+
+    modal_shell(
+        "modal-recovery",
+        theme,
+        620.0,
+        "Recover unsaved draft",
+        Some("Recovery draft detected".to_string()),
+        dispatch,
+        Message::CloseModal,
+        content,
+    )
+}
+
+fn render_cheatsheet_modal(
+    theme: AppTheme,
+    dispatch: &Dispatcher,
+) -> AnyElement {
+    let sections: [(&str, &[(&str, &str)]); 4] = [
+        (
+            "FILE",
+            &[
+                ("Ctrl+N", "New presentation"),
+                ("Ctrl+O", "Open presentation"),
+                ("Ctrl+S", "Save"),
+                ("Ctrl+E", "Export"),
+                ("Ctrl+W", "Close window"),
+                ("Ctrl+Shift+N", "New window"),
+            ],
+        ),
+        (
+            "EDIT",
+            &[
+                ("Ctrl+Z", "Undo"),
+                ("Ctrl+Y / Ctrl+Shift+Z", "Redo"),
+                ("Ctrl+F", "Find and replace"),
+                ("Ctrl+K / Ctrl+P", "Command palette"),
+                ("Ctrl+D", "Duplicate slide"),
+                ("Esc", "Close modal or cancel"),
+            ],
+        ),
+        (
+            "VIEW",
+            &[
+                ("Ctrl+B", "Toggle sidebar"),
+                ("Ctrl+= / Ctrl+-", "Zoom in / out"),
+                ("Ctrl+0", "Reset zoom"),
+                ("F1", "This cheatsheet"),
+                ("Alt+H", "Deck health & pacing"),
+            ],
+        ),
+        (
+            "PRESENT & EDIT",
+            &[
+                ("F5", "Present slides"),
+                ("Alt+↑ / Alt+↓", "Move active slide up / down"),
+                ("Double-click block", "Select, then edit in place"),
+                ("Click block chip", "Jump to source"),
+                ("Drag ⋮⋮ handle", "Reorder blocks"),
+            ],
+        ),
+    ];
+
+    let mut grid = div().w_full().flex().flex_row().flex_wrap().gap_3();
+    for (title, rows) in sections {
+        let mut col = div()
+            .w(px(280.0))
+            .rounded(px(RADIUS_SM))
+            .bg(theme.bg_subtle())
+            .border_1()
+            .border_color(theme.border_subtle())
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(section_label(title, theme));
+        for (key, desc) in rows {
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(badge(*key, theme.accent(), theme.bg_card()))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(theme.text_secondary())
+                            .child(*desc),
+                    ),
+            );
+        }
+        grid = grid.child(col);
+    }
+
+    modal_shell(
+        "modal-cheatsheet",
+        theme,
+        640.0,
+        "Keyboard shortcuts & Typst cheatsheet",
+        Some("Quick reference for editing, navigation, and presenting.".to_string()),
+        dispatch,
+        Message::CloseModal,
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .w_full()
+            .child(grid)
+            .child(actions_row(secondary_button(
+                "cheatsheet-close",
+                "Close",
+                dispatch,
+                Message::CloseModal,
+            ))),
+    )
+}
+
+fn render_mnemonic_modal(
+    theme: AppTheme,
+    mnemonic: &str,
+    dispatch: &Dispatcher,
+) -> AnyElement {
+    let content = div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .w_full()
+        .child(
+            div()
+                .w_full()
+                .rounded(px(RADIUS_SM))
+                .bg(theme.code_bg())
+                .border_1()
+                .border_color(theme.border_active())
+                .p_3()
+                .font_family("monospace")
+                .text_size(px(12.0))
+                .line_height(relative(1.6))
+                .text_color(theme.accent())
+                .child(mnemonic.to_string()),
+        )
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(theme.warning())
+                .child("Write these words down now. They are the only way to recover this encrypted presentation."),
+        )
+        .child(actions_row(primary_button(
+            "mnemonic-close",
+            "I have saved it",
+            dispatch,
+            Message::CloseModal,
+        )));
+
+    modal_shell(
+        "modal-mnemonic",
+        theme,
+        540.0,
+        "Recovery mnemonic",
+        Some("Generated BIP-39 recovery phrase".to_string()),
+        dispatch,
+        Message::CloseModal,
+        content,
+    )
+}
+
+fn render_unsaved_modal(
+    app: &SlideEditorApp,
+    target: Option<crate::types::WindowId>,
+    dispatch: &Dispatcher,
+) -> AnyElement {
+    let theme = app.theme;
+    let content = div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .w_full()
+        .child(
+            div()
+                .text_size(px(12.0))
+                .text_color(theme.text_secondary())
+                .child(format!(
+                    "“{}” has unsaved changes. Save before closing?",
+                    app.doc.title
+                )),
+        )
+        .child(actions_row(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(secondary_button(
+                    "unsaved-cancel",
+                    "Cancel",
+                    dispatch,
+                    Message::CancelCloseWindow,
+                ))
+                .child(danger_button(
+                    "unsaved-discard",
+                    "Discard & close",
+                    dispatch,
+                    Message::ForceCloseWindow(target),
+                ))
+                .child(primary_button(
+                    "unsaved-save",
+                    "Save & close",
+                    dispatch,
+                    Message::SaveAndCloseWindow(target),
+                )),
+        ));
+
+    modal_shell(
+        "modal-unsaved",
+        theme,
+        480.0,
+        "Unsaved changes",
+        None,
+        dispatch,
+        Message::CancelCloseWindow,
+        content,
+    )
+}
+
+/// Render the floating Find & Replace bar (non-modal overlay at top-right).
+#[must_use]
+pub fn render_search_bar(
+    app: &SlideEditorApp,
+    inputs: &ModalInputs<'_>,
+    dispatch: &Dispatcher,
+) -> AnyElement {
+    let theme = app.theme;
+    let st = &app.search_state;
+    let match_label = if st.match_count > 0 {
+        format!("{} / {}", st.current_match_idx + 1, st.match_count)
+    } else {
+        "0 matches".to_string()
+    };
+
+    let content = div()
+        .w(px(420.0))
+        .rounded(px(RADIUS_MD))
+        .bg(theme.bg_elevated())
+        .border_1()
+        .border_color(theme.border_active())
+        .p_3()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .shadow_lg()
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(theme.text_primary())
+                        .child("Find & replace"),
+                )
+                .child(ghost_button(
+                    "search-close",
+                    "✕",
+                    dispatch,
+                    Message::CloseSearchBar,
+                )),
+        )
+        .child(field(theme, "FIND", inputs, "search_query", None))
+        .child(field(theme, "REPLACE", inputs, "replace_query", None))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(chip_button(
+                    "search-regex",
+                    ".*",
+                    st.is_regex,
+                    dispatch,
+                    Message::ToggleSearchRegex,
+                ))
+                .child(chip_button(
+                    "search-case",
+                    "Aa",
+                    st.case_sensitive,
+                    dispatch,
+                    Message::ToggleSearchCaseSensitive,
+                ))
+                .child(chip_button(
+                    "search-word",
+                    "Word",
+                    st.whole_word,
+                    dispatch,
+                    Message::ToggleSearchWholeWord,
+                ))
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(theme.text_muted())
+                        .child(match_label),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .child(secondary_button(
+                    "search-prev",
+                    "Previous",
+                    dispatch,
+                    Message::FindPrevMatch,
+                ))
+                .child(secondary_button(
+                    "search-next",
+                    "Next",
+                    dispatch,
+                    Message::FindNextMatch,
+                ))
+                .child(ghost_button(
+                    "search-replace",
+                    "Replace",
+                    dispatch,
+                    Message::ExecuteReplaceCurrent,
+                ))
+                .child(ghost_button(
+                    "search-replace-all",
+                    "Replace all",
+                    dispatch,
+                    Message::ExecuteReplaceAllMatches,
+                )),
+        )
+        .when_some(st.status_message.clone(), |this, status| {
+            this.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme.text_secondary())
+                    .child(status),
+            )
         });
 
-    let description = text(format!(
-        "当前文稿「{doc_title}」有未保存的改动。如果强行关闭此窗口，所有未保存的修改都将丢失。\n\
-         The document \"{doc_title}\" has unsaved changes. Closing without saving will discard your edits."
-    ))
-    .size(12)
-    .color(theme.text_secondary());
+    div()
+        .absolute()
+        .top(px(62.0))
+        .right(px(18.0))
+        .child(content)
+        .into_any_element()
+}
 
-    let cancel_btn = button(text("Cancel / 取消").size(12).color(theme.text_secondary()))
-        .padding([8, 14])
-        .style(move |_t, _s| {
-            button::Style {
-                background: Some(Background::Color(theme.bg_subtle())),
-                border: iced::Border {
-                    color: theme.border_color(),
-                    width: 1.0,
-                    radius: iced::border::Radius::from(6.0),
+fn modal_color_picker_button(
+    theme: AppTheme,
+    id: &'static str,
+    current: Option<&BackgroundColor>,
+    fallback_hex: &str,
+    dispatch: &Dispatcher,
+    target: ColorTarget,
+    title: &str,
+    has_existing: bool,
+) -> AnyElement {
+    let display = current
+        .cloned()
+        .unwrap_or_else(|| BackgroundColor::new(fallback_hex));
+    let d = dispatch.clone();
+    let title = title.to_string();
+    let color = current
+        .cloned()
+        .unwrap_or_else(|| BackgroundColor::new(fallback_hex));
+    div()
+        .id(id)
+        .w(px(26.0))
+        .h(px(24.0))
+        .flex_shrink_0()
+        .rounded(px(6.0))
+        .bg(bg_hsla(&display))
+        .border_1()
+        .border_color(theme.border_strong())
+        .cursor_pointer()
+        .hover(|s| s.border_color(theme.accent()))
+        .on_click(move |_, window, cx| {
+            d.send(
+                Message::OpenColorPicker {
+                    target: target.clone(),
+                    title: title.clone(),
+                    color: color.clone(),
+                    has_existing,
                 },
-                ..button::Style::default()
-            }
+                window,
+                cx,
+            );
         })
-        .on_press(Message::CancelCloseWindow);
+        .into_any_element()
+}
 
-    let force_close_btn = button(
-        text("Force Close / 强行关闭")
-            .size(12)
-            .color(iced::Color::WHITE),
-    )
-    .padding([8, 14])
-    .style(move |_t, _s| {
-        button::Style {
-            background: Some(Background::Color(theme.danger())),
-            border: iced::Border {
-                radius: iced::border::Radius::from(6.0),
-                ..iced::Border::default()
-            },
-            ..button::Style::default()
-        }
-    })
-    .on_press(Message::ForceCloseWindow(target_window_id));
+fn labeled_color_field(
+    theme: AppTheme,
+    label: &str,
+    input_key: &str,
+    picker_id: &'static str,
+    current: Option<&BackgroundColor>,
+    fallback_hex: &str,
+    dispatch: &Dispatcher,
+    target: ColorTarget,
+    picker_title: &str,
+    has_existing: bool,
+    inputs: &ModalInputs<'_>,
+) -> AnyElement {
+    div()
+        .flex()
+        .flex_row()
+        .items_end()
+        .gap(px(4.0))
+        .flex_1()
+        .min_w(px(0.0))
+        .child(field(theme, label, inputs, input_key, None))
+        .child(modal_color_picker_button(
+            theme,
+            picker_id,
+            current,
+            fallback_hex,
+            dispatch,
+            target,
+            picker_title,
+            has_existing,
+        ))
+        .into_any_element()
+}
 
-    let save_close_btn = button(
-        text("Save & Close / 保存并关闭")
-            .size(12)
-            .color(iced::Color::WHITE),
-    )
-    .padding([8, 16])
-    .style(move |_t, _s| {
-        button::Style {
-            background: Some(Background::Color(theme.accent())),
-            border: iced::Border {
-                radius: iced::border::Radius::from(6.0),
-                ..iced::Border::default()
-            },
-            ..button::Style::default()
-        }
-    })
-    .on_press(Message::SaveAndCloseWindow(target_window_id));
+const BG_COLOR_PRESETS: &[(&str, &str)] = &[
+    ("Slate", "#0f172a"),
+    ("Navy", "#1e293b"),
+    ("Indigo", "#4f46e5"),
+    ("Ocean", "#0ea5e9"),
+    ("Emerald", "#059669"),
+    ("Amber", "#d97706"),
+    ("Rose", "#e11d48"),
+    ("Violet", "#7c3aed"),
+    ("White", "#ffffff"),
+    ("Paper", "#f8fafc"),
+];
 
-    let actions = row![
-        cancel_btn,
-        Space::new().width(Length::Fill),
-        force_close_btn,
-        Space::new().width(Length::Fixed(8.0)),
-        save_close_btn,
-    ]
-    .align_y(Alignment::Center);
+const BG_GRADIENT_PRESETS: &[(&str, &str, &str, f32)] = &[
+    ("Sunset", "#f97316", "#db2777", 135.0),
+    ("Ocean", "#0ea5e9", "#4f46e5", 135.0),
+    ("Aurora", "#10b981", "#6366f1", 120.0),
+    ("Midnight", "#0f172a", "#312e81", 160.0),
+    ("Ember", "#7f1d1d", "#f59e0b", 90.0),
+    ("Mint", "#a7f3d0", "#0ea5e9", 45.0),
+];
 
-    let card = container(
-        column![
-            warning_badge,
-            Space::new().height(8),
-            title,
-            Space::new().height(6),
-            description,
-            Space::new().height(18),
-            actions,
-        ]
-        .spacing(4),
-    )
-    .width(Length::Fixed(520.0))
-    .padding(22)
-    .style(move |_| theme::modal_dialog_style(theme));
+fn bg_field_suffix(field: BackgroundColorField) -> &'static str {
+    match field {
+        | BackgroundColorField::Solid => "solid",
+        | BackgroundColorField::GradientStart => "start",
+        | BackgroundColorField::GradientMid => "mid",
+        | BackgroundColorField::GradientEnd => "end",
+        | BackgroundColorField::Stroke => "stroke",
+    }
+}
 
-    container(card)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(move |_| theme::modal_backdrop_style(theme))
+fn bg_hsla(color: &BackgroundColor) -> Hsla {
+    let (r, g, b) = color.rgb();
+    let a = ((f32::from(color.alpha.min(100)) / 100.0) * 255.0).round() as u32;
+    gpui::rgba((u32::from(r) << 24) | (u32::from(g) << 16) | (u32::from(b) << 8) | (a & 0xff))
         .into()
+}
+
+fn bg_color_editor(
+    theme: AppTheme,
+    label: &str,
+    field: BackgroundColorField,
+    color: &BackgroundColor,
+    inputs: &ModalInputs<'_>,
+    dispatch: &Dispatcher,
+) -> AnyElement {
+    let suffix = bg_field_suffix(field);
+    let hex_key = format!("bg_hex_{suffix}");
+    let alpha_key = format!("bg_alpha_{suffix}");
+    let d_pick = dispatch.clone();
+    let pick_target = ColorTarget::BackgroundField(field);
+    let pick_color = color.clone();
+    let pick_title = label.to_string();
+    let mut row = div().flex().flex_row().items_center().gap(px(6.0)).child(
+        div()
+            .id(("bg-color-pick", field as usize))
+            .w(px(26.0))
+            .h(px(24.0))
+            .flex_shrink_0()
+            .rounded(px(6.0))
+            .bg(bg_hsla(color))
+            .border_1()
+            .border_color(theme.border_strong())
+            .cursor_pointer()
+            .hover(|s| s.border_color(theme.accent()))
+            .on_click(move |_, window, cx| {
+                d_pick.send(
+                    Message::OpenColorPicker {
+                        target: pick_target.clone(),
+                        title: pick_title.clone(),
+                        color: pick_color.clone(),
+                        has_existing: true,
+                    },
+                    window,
+                    cx,
+                );
+            }),
+    );
+    if let Some(state) = inputs.input(&hex_key) {
+        row = row.child(div().flex_1().min_w(px(0.0)).child(text_input(state)));
+    }
+    if let Some(state) = inputs.input(&alpha_key) {
+        row = row.child(div().w(px(52.0)).child(text_input(state)));
+    }
+    row = row.child(
+        div()
+            .text_size(px(10.0))
+            .text_color(theme.text_muted())
+            .child("%"),
+    );
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .flex_1()
+        .min_w(px(0.0))
+        .child(section_label(label.to_string(), theme))
+        .child(row)
+        .into_any_element()
+}
+
+fn bg_num_field(
+    theme: AppTheme,
+    label: &str,
+    key: &str,
+    unit: &str,
+    inputs: &ModalInputs<'_>,
+) -> AnyElement {
+    let mut col = div().flex().flex_col().gap(px(4.0)).w(px(108.0));
+    col = col.child(section_label(label.to_string(), theme));
+    if let Some(state) = inputs.input(key) {
+        col = col.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .child(div().flex_1().min_w(px(0.0)).child(text_input(state)))
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(theme.text_muted())
+                        .child(unit.to_string()),
+                ),
+        );
+    }
+    col.into_any_element()
+}
+
+fn render_background_modal(
+    theme: AppTheme,
+    state: &BackgroundModalState,
+    inputs: &ModalInputs<'_>,
+    dispatch: &Dispatcher,
+) -> AnyElement {
+    let spec = &state.spec;
+    let scope = state.scope;
+    let is_element = scope == BackgroundScope::Element;
+
+    // Scope selector
+    let mut scope_row = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .w_full()
+        .child(section_label("TARGET", theme))
+        .child(chip_button(
+            "bg-scope-slide",
+            "This slide",
+            scope == BackgroundScope::Slide,
+            dispatch,
+            Message::Background(BackgroundEdit::SetScope(BackgroundScope::Slide)),
+        ))
+        .child(chip_button(
+            "bg-scope-all",
+            "All slides",
+            scope == BackgroundScope::AllSlides,
+            dispatch,
+            Message::Background(BackgroundEdit::SetScope(BackgroundScope::AllSlides)),
+        ));
+    if !state.element_label.is_empty() {
+        scope_row = scope_row.child(chip_button(
+            "bg-scope-element",
+            format!("Selected block · {}", state.element_label),
+            is_element,
+            dispatch,
+            Message::Background(BackgroundEdit::SetScope(BackgroundScope::Element)),
+        ));
+    }
+
+    // Kind selector
+    let kinds: Vec<BackgroundKind> = if is_element {
+        vec![
+            BackgroundKind::None,
+            BackgroundKind::Solid,
+            BackgroundKind::LinearGradient,
+            BackgroundKind::RadialGradient,
+        ]
+    } else {
+        vec![
+            BackgroundKind::None,
+            BackgroundKind::Solid,
+            BackgroundKind::LinearGradient,
+            BackgroundKind::RadialGradient,
+            BackgroundKind::Image,
+        ]
+    };
+    let mut kind_row = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(4.0));
+    for kind in kinds {
+        kind_row = kind_row.child(chip_button(
+            ("bg-kind", kind as usize),
+            kind.label(),
+            spec.kind == kind,
+            dispatch,
+            Message::Background(BackgroundEdit::SetKind(kind)),
+        ));
+    }
+
+    let mut controls = div()
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .flex_1()
+        .min_w(px(0.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(section_label("BACKGROUND TYPE", theme))
+                .child(kind_row),
+        );
+
+    match spec.kind {
+        | BackgroundKind::None => {
+            controls = controls.child(
+                div()
+                    .w_full()
+                    .rounded(px(RADIUS_SM))
+                    .bg(theme.bg_subtle())
+                    .border_1()
+                    .border_color(theme.border_subtle())
+                    .px_3()
+                    .py_2()
+                    .text_size(px(11.0))
+                    .text_color(theme.text_secondary())
+                    .child(if is_element {
+                        "No background wrapper. The selected block keeps its normal styling."
+                    } else {
+                        "No background wrapper. The slide inherits the deck theme's page fill."
+                    }),
+            );
+        },
+        | BackgroundKind::Solid => {
+            controls = controls
+                .child(bg_color_editor(
+                    theme,
+                    "BACKGROUND COLOR",
+                    BackgroundColorField::Solid,
+                    &spec.solid,
+                    inputs,
+                    dispatch,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.0))
+                        .child(section_label("QUICK COLORS", theme))
+                        .child(bg_color_presets(theme, spec, dispatch)),
+                );
+        },
+        | BackgroundKind::LinearGradient | BackgroundKind::RadialGradient => {
+            controls = controls
+                .child(bg_color_editor(
+                    theme,
+                    "START COLOR",
+                    BackgroundColorField::GradientStart,
+                    &spec.grad_start,
+                    inputs,
+                    dispatch,
+                ))
+                .child(bg_mid_toggle_row(theme, spec, inputs, dispatch))
+                .child(bg_color_editor(
+                    theme,
+                    "END COLOR",
+                    BackgroundColorField::GradientEnd,
+                    &spec.grad_end,
+                    inputs,
+                    dispatch,
+                ));
+            if spec.kind == BackgroundKind::LinearGradient {
+                let mut angle_row = div()
+                    .flex()
+                    .flex_row()
+                    .items_end()
+                    .flex_wrap()
+                    .gap(px(6.0))
+                    .child(bg_num_field(theme, "ANGLE", "bg_angle", "deg", inputs));
+                for angle in [0.0_f32, 45.0, 90.0, 135.0, 180.0, 270.0] {
+                    angle_row = angle_row.child(ghost_button(
+                        ("bg-angle", angle as usize),
+                        format!("{}°", angle as i32),
+                        dispatch,
+                        Message::Background(BackgroundEdit::SetAngle(angle)),
+                    ));
+                }
+                controls = controls.child(angle_row);
+            } else {
+                controls = controls.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_end()
+                        .gap(px(6.0))
+                        .child(bg_num_field(theme, "CENTER X", "bg_radial_x", "%", inputs))
+                        .child(bg_num_field(theme, "CENTER Y", "bg_radial_y", "%", inputs))
+                        .child(ghost_button(
+                            "bg-radial-center",
+                            "Center",
+                            dispatch,
+                            Message::Background(BackgroundEdit::SetRadialX(50)),
+                        )),
+                );
+            }
+            controls = controls.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.0))
+                    .child(section_label("GRADIENT PRESETS", theme))
+                    .child(bg_gradient_presets(theme, spec, dispatch)),
+            );
+        },
+        | BackgroundKind::Image => {
+            let mut image_row = div().flex().flex_row().items_end().gap(px(6.0)).w_full();
+            if let Some(path_state) = inputs.input("bg_image_path") {
+                let mut field_col = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .child(section_label("IMAGE PATH", theme))
+                    .child(text_input(path_state));
+                field_col = field_col.child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(theme.text_muted())
+                        .child("Relative to the project root, e.g. assets/background.png"),
+                );
+                image_row = image_row.child(field_col);
+            }
+            image_row = image_row.child(secondary_button(
+                "bg-browse-image",
+                "Browse…",
+                dispatch,
+                Message::BackgroundBrowseImage,
+            ));
+            controls = controls.child(image_row).child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(section_label("IMAGE FIT", theme))
+                    .child(chip_button(
+                        "bg-fit-cover",
+                        "Cover",
+                        spec.image_fit == "cover",
+                        dispatch,
+                        Message::Background(BackgroundEdit::SetImageFit("cover".to_string())),
+                    ))
+                    .child(chip_button(
+                        "bg-fit-contain",
+                        "Contain",
+                        spec.image_fit == "contain",
+                        dispatch,
+                        Message::Background(BackgroundEdit::SetImageFit("contain".to_string())),
+                    ))
+                    .child(chip_button(
+                        "bg-fit-stretch",
+                        "Stretch",
+                        spec.image_fit == "stretch",
+                        dispatch,
+                        Message::Background(BackgroundEdit::SetImageFit("stretch".to_string())),
+                    )),
+            );
+        },
+    }
+
+    // Frame & border controls
+    if spec.kind != BackgroundKind::None {
+        let frame = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .w_full()
+            .pt(px(4.0))
+            .border_t_1()
+            .border_color(theme.border_subtle())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(section_label("FRAME & BORDER", theme))
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme.text_muted())
+                            .child("Inset and radius turn the background into a framed card; border width 0 disables the stroke."),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_end()
+                    .flex_wrap()
+                    .gap(px(6.0))
+                    .child(bg_num_field(theme, "INSET", "bg_inset", "pt", inputs))
+                    .child(bg_num_field(theme, "RADIUS", "bg_radius", "pt", inputs))
+                    .child(bg_num_field(theme, "BORDER", "bg_stroke_w", "pt", inputs)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme.text_muted())
+                            .child("Radius:"),
+                    )
+                    .child(ghost_button(
+                        "bg-radius-0",
+                        "0",
+                        dispatch,
+                        Message::Background(BackgroundEdit::SetRadius(0.0)),
+                    ))
+                    .child(ghost_button(
+                        "bg-radius-6",
+                        "6",
+                        dispatch,
+                        Message::Background(BackgroundEdit::SetRadius(6.0)),
+                    ))
+                    .child(ghost_button(
+                        "bg-radius-12",
+                        "12",
+                        dispatch,
+                        Message::Background(BackgroundEdit::SetRadius(12.0)),
+                    ))
+                    .child(ghost_button(
+                        "bg-radius-18",
+                        "18",
+                        dispatch,
+                        Message::Background(BackgroundEdit::SetRadius(18.0)),
+                    ))
+                    .child(ghost_button(
+                        "bg-radius-24",
+                        "24",
+                        dispatch,
+                        Message::Background(BackgroundEdit::SetRadius(24.0)),
+                    ))
+                    .child(
+                        div()
+                            .w(px(8.0)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme.text_muted())
+                            .child("Inset:"),
+                    )
+                    .child(ghost_button(
+                        "bg-inset-0",
+                        "0",
+                        dispatch,
+                        Message::Background(BackgroundEdit::SetInset(0.0)),
+                    ))
+                    .child(ghost_button(
+                        "bg-inset-8",
+                        "8",
+                        dispatch,
+                        Message::Background(BackgroundEdit::SetInset(8.0)),
+                    ))
+                    .child(ghost_button(
+                        "bg-inset-12",
+                        "12",
+                        dispatch,
+                        Message::Background(BackgroundEdit::SetInset(12.0)),
+                    ))
+                    .child(ghost_button(
+                        "bg-inset-20",
+                        "20",
+                        dispatch,
+                        Message::Background(BackgroundEdit::SetInset(20.0)),
+                    )),
+            )
+            .child(bg_color_editor(
+                theme,
+                "BORDER COLOR",
+                BackgroundColorField::Stroke,
+                &spec.stroke,
+                inputs,
+                dispatch,
+            ));
+        controls = controls.child(frame);
+    }
+
+    // Preview column
+    let preview_box = bg_preview(theme, spec);
+    let syntax_code = div()
+        .id("bg-syntax-preview")
+        .w_full()
+        .max_h(px(176.0))
+        .overflow_y_scroll()
+        .rounded(px(RADIUS_SM))
+        .bg(theme.code_bg())
+        .border_1()
+        .border_color(theme.border_subtle())
+        .p_2()
+        .font_family("monospace")
+        .text_size(px(9.5))
+        .line_height(relative(1.5))
+        .text_color(theme.text_secondary())
+        .child(spec.syntax_preview(scope));
+
+    let preview_col = div()
+        .w(px(248.0))
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(section_label("PREVIEW", theme))
+        .child(preview_box)
+        .child(section_label("TYPST SYNTAX", theme))
+        .child(syntax_code);
+
+    let main_row = div()
+        .flex()
+        .flex_row()
+        .items_start()
+        .gap(px(16.0))
+        .w_full()
+        .child(controls)
+        .child(preview_col);
+
+    let apply_label = match scope {
+        | BackgroundScope::Slide => "Apply to slide",
+        | BackgroundScope::AllSlides => "Apply to all slides",
+        | BackgroundScope::Element => {
+            if state.has_existing {
+                "Update block background"
+            } else {
+                "Wrap block"
+            }
+        },
+    };
+    let mut footer = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .w_full()
+        .pt(px(4.0));
+    if state.has_existing {
+        footer = footer.child(danger_button(
+            "bg-remove",
+            "Remove background",
+            dispatch,
+            Message::BackgroundRemove,
+        ));
+    }
+    footer = footer
+        .child(div().flex_1())
+        .child(secondary_button(
+            "bg-cancel",
+            "Cancel",
+            dispatch,
+            Message::CloseModal,
+        ))
+        .child(primary_button(
+            "bg-apply",
+            apply_label,
+            dispatch,
+            Message::BackgroundApply,
+        ));
+
+    let subtitle = match scope {
+        | BackgroundScope::Slide => {
+            "Style this slide with a scoped #set page(...) wrapper.".to_string()
+        },
+        | BackgroundScope::AllSlides => {
+            "Apply the same background wrapper to every slide.".to_string()
+        },
+        | BackgroundScope::Element => {
+            format!(
+                "Wrap the selected {} in a #block(...)[...] background wrapper.",
+                if state.element_label.is_empty() {
+                    "block"
+                } else {
+                    &state.element_label
+                }
+            )
+        },
+    };
+
+    let content = div()
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .w_full()
+        .child(scope_row)
+        .child(main_row)
+        .child(div().w_full().h(px(1.0)).bg(theme.border_subtle()))
+        .child(footer);
+
+    modal_shell(
+        "modal-background",
+        theme,
+        780.0,
+        "Background Studio",
+        Some(subtitle),
+        dispatch,
+        Message::CloseModal,
+        content,
+    )
+}
+
+fn bg_mid_toggle_row(
+    theme: AppTheme,
+    spec: &BackgroundSpec,
+    inputs: &ModalInputs<'_>,
+    dispatch: &Dispatcher,
+) -> AnyElement {
+    let d_toggle = dispatch.clone();
+    let mut row = div().flex().flex_row().items_end().gap(px(8.0)).child(
+        div().pb(px(4.0)).child(
+            Checkbox::new("bg-mid-toggle")
+                .checked(spec.grad_mid.is_some())
+                .label("Middle stop")
+                .on_click(move |next, window, cx| {
+                    d_toggle.send(
+                        Message::Background(BackgroundEdit::ToggleMidStop(*next)),
+                        window,
+                        cx,
+                    );
+                }),
+        ),
+    );
+    if let Some(ref mid) = spec.grad_mid {
+        row = row
+            .child(bg_color_editor(
+                theme,
+                "MIDDLE COLOR",
+                BackgroundColorField::GradientMid,
+                mid,
+                inputs,
+                dispatch,
+            ))
+            .child(bg_num_field(theme, "MID POS", "bg_mid_pos", "%", inputs));
+    }
+    row.into_any_element()
+}
+
+fn bg_color_presets(
+    theme: AppTheme,
+    spec: &BackgroundSpec,
+    dispatch: &Dispatcher,
+) -> AnyElement {
+    let mut row = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(5.0));
+    for (idx, (_name, hex)) in BG_COLOR_PRESETS.iter().enumerate() {
+        let d = dispatch.clone();
+        let hex_static: &'static str = *hex;
+        let active =
+            spec.kind == BackgroundKind::Solid && spec.solid.css_hex().eq_ignore_ascii_case(hex);
+        row = row.child(
+            div()
+                .id(("bg-swatch", idx))
+                .w(px(22.0))
+                .h(px(22.0))
+                .rounded(px(6.0))
+                .bg(bg_hsla(&BackgroundColor::new(hex_static)))
+                .border_1()
+                .border_color(if active {
+                    theme.accent()
+                } else {
+                    theme.border_strong()
+                })
+                .cursor_pointer()
+                .hover(|s| s.border_color(theme.accent()))
+                .on_click(move |_, window, cx| {
+                    d.send(
+                        Message::Background(BackgroundEdit::ApplySolidPreset(hex_static)),
+                        window,
+                        cx,
+                    );
+                }),
+        );
+    }
+    row.into_any_element()
+}
+
+fn bg_gradient_presets(
+    theme: AppTheme,
+    spec: &BackgroundSpec,
+    dispatch: &Dispatcher,
+) -> AnyElement {
+    let mut row = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(5.0));
+    for (idx, (_name, start, end, angle)) in BG_GRADIENT_PRESETS.iter().enumerate() {
+        let d = dispatch.clone();
+        let start_s: &'static str = *start;
+        let end_s: &'static str = *end;
+        let angle_v: f32 = *angle;
+        let bg = linear_gradient(
+            angle_v,
+            linear_color_stop(bg_hsla(&BackgroundColor::new(start_s)), 0.0),
+            linear_color_stop(bg_hsla(&BackgroundColor::new(end_s)), 1.0),
+        );
+        let active = spec.kind == BackgroundKind::LinearGradient
+            && spec.grad_start.css_hex().eq_ignore_ascii_case(start_s)
+            && spec.grad_end.css_hex().eq_ignore_ascii_case(end_s);
+        row = row.child(
+            div()
+                .id(("bg-gpreset", idx))
+                .w(px(46.0))
+                .h(px(24.0))
+                .rounded(px(6.0))
+                .bg(bg)
+                .border_1()
+                .border_color(if active {
+                    theme.accent()
+                } else {
+                    theme.border_strong()
+                })
+                .cursor_pointer()
+                .hover(|s| s.border_color(theme.accent()))
+                .on_click(move |_, window, cx| {
+                    d.send(
+                        Message::Background(BackgroundEdit::ApplyGradientPreset {
+                            start: start_s,
+                            end: end_s,
+                            angle: angle_v,
+                        }),
+                        window,
+                        cx,
+                    );
+                }),
+        );
+    }
+    row.into_any_element()
+}
+
+fn bg_preview(
+    theme: AppTheme,
+    spec: &BackgroundSpec,
+) -> AnyElement {
+    let framed = spec.inset_pt > 0.0 || spec.radius_pt > 0.0 || spec.stroke_width_pt > 0.0;
+    let inset_px = (spec.inset_pt * 0.5).clamp(0.0, 18.0);
+    let radius_px = (spec.radius_pt * 0.6).clamp(0.0, 26.0);
+
+    let paint_bg: Option<gpui::Background> = match spec.kind {
+        | BackgroundKind::Solid => Some(gpui::solid_background(bg_hsla(&spec.solid))),
+        | BackgroundKind::LinearGradient | BackgroundKind::RadialGradient => {
+            let c1 = bg_hsla(&spec.grad_start);
+            let c2 = bg_hsla(&spec.grad_end);
+            let angle = if spec.kind == BackgroundKind::LinearGradient {
+                spec.angle_deg
+            } else {
+                45.0
+            };
+            Some(linear_gradient(
+                angle,
+                linear_color_stop(c1, 0.0),
+                linear_color_stop(c2, 1.0),
+            ))
+        },
+        | _ => None,
+    };
+
+    let mut outer = div()
+        .w_full()
+        .h(px(132.0))
+        .rounded(px(10.0))
+        .overflow_hidden()
+        .border_1()
+        .border_color(theme.border_color())
+        .flex()
+        .bg(if framed {
+            theme.bg_canvas()
+        } else {
+            theme.bg_subtle()
+        });
+    if framed {
+        outer = outer.p(px(inset_px));
+    }
+
+    let mut inner = div()
+        .flex_1()
+        .h_full()
+        .min_w(px(0.0))
+        .rounded(px(if framed { radius_px } else { 0.0 }))
+        .overflow_hidden();
+    if let Some(bg) = paint_bg {
+        inner = inner.bg(bg);
+    }
+    if framed && spec.stroke_width_pt > 0.0 {
+        inner = if spec.stroke_width_pt > 2.0 {
+            inner.border_2().border_color(bg_hsla(&spec.stroke))
+        } else {
+            inner.border_1().border_color(bg_hsla(&spec.stroke))
+        };
+    }
+    match spec.kind {
+        | BackgroundKind::None => {
+            inner = inner.flex().items_center().justify_center().child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme.text_muted())
+                    .child("Theme default"),
+            );
+        },
+        | BackgroundKind::Image => {
+            let label = if spec.image_path.trim().is_empty() {
+                "No image selected".to_string()
+            } else {
+                spec.image_path.clone()
+            };
+            inner = inner
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(6.0))
+                .bg(theme.bg_subtle())
+                .child(icon(IconName::ImagePlus).text_color(theme.text_muted()))
+                .child(
+                    div()
+                        .max_w(px(200.0))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(10.0))
+                        .text_color(theme.text_secondary())
+                        .child(label),
+                );
+        },
+        | _ => {},
+    }
+    outer.child(inner).into_any_element()
+}
+
+/// Helper used by the editor runtime to know which input keys a modal needs.
+#[must_use]
+pub fn modal_input_keys(modal: &ActiveModal) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    match modal {
+        | ActiveModal::Export => {
+            keys.extend(
+                [
+                    "export_path",
+                    "export_custom_range",
+                    "export_passphrase",
+                    "export_custom_mnemonic",
+                    "export_piv_pin",
+                ]
+                .iter()
+                .map(|s| (*s).to_string()),
+            );
+        },
+        | ActiveModal::Open => keys.push("open_path".to_string()),
+        | ActiveModal::FontSelector { .. } => keys.push("font_search".to_string()),
+        | ActiveModal::HeaderFooter { .. } => {
+            keys.extend(
+                [
+                    "header_left",
+                    "header_right",
+                    "footer_left",
+                    "footer_right_custom",
+                ]
+                .iter()
+                .map(|s| (*s).to_string()),
+            );
+        },
+        | ActiveModal::CommandPalette { .. } => keys.push("palette_query".to_string()),
+        | ActiveModal::Background(_) => {
+            keys.extend(
+                [
+                    "bg_hex_solid",
+                    "bg_alpha_solid",
+                    "bg_hex_start",
+                    "bg_alpha_start",
+                    "bg_hex_mid",
+                    "bg_alpha_mid",
+                    "bg_mid_pos",
+                    "bg_hex_end",
+                    "bg_alpha_end",
+                    "bg_hex_stroke",
+                    "bg_alpha_stroke",
+                    "bg_angle",
+                    "bg_radial_x",
+                    "bg_radial_y",
+                    "bg_inset",
+                    "bg_radius",
+                    "bg_stroke_w",
+                    "bg_image_path",
+                ]
+                .iter()
+                .map(|s| (*s).to_string()),
+            );
+        },
+        | ActiveModal::ComplexElement(modal) => {
+            match &modal.state {
+                | ComplexModalState::Table {
+                    cols,
+                    header_cells,
+                    rows,
+                    ..
+                } => {
+                    keys.push("tbl_colspec".to_string());
+                    for c in 0..*cols {
+                        keys.push(format!("tbl_header_{c}"));
+                        for r in 0..rows.len() {
+                            keys.push(format!("tbl_{r}_{c}"));
+                        }
+                    }
+                    let _ = header_cells;
+                },
+                | ComplexModalState::Chart { items, .. } => {
+                    keys.extend(
+                        [
+                            "chart_title",
+                            "chart_unit",
+                            "chart_prefix",
+                            "chart_source",
+                            "chart_sql",
+                            "chart_dsl",
+                            "chart_format",
+                            "chart_height",
+                        ]
+                        .iter()
+                        .map(|s| (*s).to_string()),
+                    );
+                    for i in 0..items.len() {
+                        keys.push(format!("chart_item_label_{i}"));
+                        keys.push(format!("chart_item_value_{i}"));
+                    }
+                },
+                | ComplexModalState::Callout { .. } => {
+                    keys.extend(["callout_title", "callout_stroke"].map(String::from));
+                },
+                | ComplexModalState::BoxBlock { .. } => {
+                    keys.extend(
+                        [
+                            "box_fill",
+                            "box_stroke",
+                            "box_radius",
+                            "box_inset",
+                            "box_width",
+                        ]
+                        .map(String::from),
+                    );
+                },
+                | ComplexModalState::Link { .. } => {
+                    keys.extend(["link_url", "link_label"].map(String::from));
+                },
+                | ComplexModalState::TitleSlide { extra_args, .. } => {
+                    keys.extend(
+                        [
+                            "title_title",
+                            "title_subtitle",
+                            "title_author",
+                            "title_date",
+                            "title_version",
+                            "title_institution",
+                        ]
+                        .map(String::from),
+                    );
+                    for i in 0..extra_args.len() {
+                        keys.push(format!("title_extra_key_{i}"));
+                        keys.push(format!("title_extra_val_{i}"));
+                    }
+                },
+                | ComplexModalState::Badge { .. } => {
+                    keys.extend(
+                        ["badge_label", "badge_fill", "badge_text_color"].map(String::from),
+                    );
+                },
+                | ComplexModalState::Video { .. } => {
+                    keys.extend(
+                        [
+                            "video_source",
+                            "video_caption",
+                            "video_duration",
+                            "video_width",
+                        ]
+                        .map(String::from),
+                    );
+                },
+                | ComplexModalState::Audio { .. } => {
+                    keys.extend(
+                        ["audio_source", "audio_title", "audio_artist", "audio_width"]
+                            .map(String::from),
+                    );
+                },
+                | ComplexModalState::Grid { .. } => {},
+            }
+        },
+        | _ => {},
+    }
+    keys
+}
+
+/// Helper used by the editor runtime to know which textarea keys a modal needs.
+#[must_use]
+pub fn modal_textarea_keys(modal: &ActiveModal) -> Vec<String> {
+    let mut keys = Vec::new();
+    if let ActiveModal::ComplexElement(modal) = modal {
+        match &modal.state {
+            | ComplexModalState::Grid { columns, .. } => {
+                for i in 0..columns.len() {
+                    keys.push(format!("grid_col_{i}"));
+                }
+            },
+            | ComplexModalState::Callout { .. } => keys.push("callout_body".to_string()),
+            | ComplexModalState::BoxBlock { .. } => keys.push("box_content".to_string()),
+            | ComplexModalState::TitleSlide { .. } => keys.push("title_body".to_string()),
+            | _ => {},
+        }
+    }
+    keys
+}
+
+/// Compatibility wrapper for the open-dialog layout smoke test.
+#[must_use]
+pub fn view_open_modal(
+    theme: AppTheme,
+    path: &str,
+    error: Option<&str>,
+    recents: &[String],
+) -> AnyElement {
+    let content = div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .w_full()
+        .child(
+            div()
+                .w_full()
+                .rounded(px(RADIUS_SM))
+                .bg(theme.bg_subtle())
+                .px_3()
+                .py_2()
+                .text_size(px(11.5))
+                .text_color(theme.text_primary())
+                .child(path.to_string()),
+        )
+        .when_some(error, |this, err| {
+            this.child(
+                div()
+                    .w_full()
+                    .rounded(px(RADIUS_SM))
+                    .bg(theme.bg_subtle())
+                    .px_3()
+                    .py_2()
+                    .text_size(px(11.5))
+                    .text_color(theme.danger())
+                    .child(err.to_string()),
+            )
+        })
+        .when(!recents.is_empty(), |this| {
+            this.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme.text_muted())
+                    .child(format!("{} recent files", recents.len())),
+            )
+        });
+    modal_shell(
+        "modal-open-compat",
+        theme,
+        580.0,
+        "Open presentation",
+        None,
+        &Dispatcher::noop(),
+        Message::CloseModal,
+        content,
+    )
+}
+
+/// Compatibility wrapper for the export-dialog layout smoke test.
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn view_export_modal(
+    theme: AppTheme,
+    format: ExportFormat,
+    path: &str,
+    png_scale: f32,
+    page_selection: ExportPageSelection,
+    custom_range: &str,
+    include_source: bool,
+    active_slide: usize,
+    total_slides: usize,
+    status: Option<&str>,
+    encrypt: bool,
+    auth_mode: slide_core::security::AuthMode,
+    passphrase: &str,
+    mnemonic_words: usize,
+    custom_mnemonic: &str,
+    piv_pin: &str,
+) -> AnyElement {
+    let _ = (
+        png_scale,
+        page_selection,
+        custom_range,
+        include_source,
+        active_slide,
+        total_slides,
+        encrypt,
+        auth_mode,
+        passphrase,
+        mnemonic_words,
+        custom_mnemonic,
+        piv_pin,
+    );
+    let content = div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .w_full()
+        .child(
+            div()
+                .text_size(px(11.5))
+                .text_color(theme.text_secondary())
+                .child(format!("Format: {:?} · Output: {path}", format)),
+        )
+        .when_some(status, |this, status| {
+            this.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(theme.text_secondary())
+                    .child(status.to_string()),
+            )
+        });
+    modal_shell(
+        "modal-export-compat",
+        theme,
+        620.0,
+        "Export presentation",
+        None,
+        &Dispatcher::noop(),
+        Message::CloseModal,
+        content,
+    )
 }

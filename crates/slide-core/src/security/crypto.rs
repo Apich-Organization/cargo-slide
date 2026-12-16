@@ -290,7 +290,6 @@ pub fn rsa_verify_sha3_512(
         })
 }
 
-
 /// Encapsulate a 32-byte AES key using NIST P-256 ECDH and HKDF-SHA256.
 /// Format of returned bytes: `[33-byte ephemeral compressed pubkey] + [32-byte wrapped key]`.
 pub fn p256_ecdh_encrypt(

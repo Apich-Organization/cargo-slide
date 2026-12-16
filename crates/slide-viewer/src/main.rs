@@ -1,6 +1,20 @@
-//! Universal presentation player binary (`slide-viewer`) with a sleek interactive Iced GUI launcher.
+//! Universal presentation player binary (`slide-viewer`) with a sleek GPUI launcher.
+#![allow(
+    missing_docs,
+    clippy::pedantic,
+    clippy::nursery,
+    clippy::single_call_fn,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
 
 use clap::Parser;
+use gpui::AppContext as _;
 use slide_core::compiler::SlideCompiler;
 use slide_core::model::SlideDeck;
 use slide_core::package::read_package_metadata;
@@ -121,35 +135,47 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
-    // No file provided or file not found -> Launch the sleek Iced Viewer GUI Launcher
+    // No file provided or file not found -> Launch the sleek GPUI Viewer GUI Launcher
     run_launcher_gui(args.animation, args.fullscreen)?;
 
     Ok(())
 }
 
-/// Run the interactive Iced GUI launcher application
+/// Run the interactive GPUI launcher application
 fn run_launcher_gui(
     animation: String,
     fullscreen: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    iced::application(
-        move || gui::ViewerLauncherApp::new(animation.clone(), fullscreen),
-        gui::ViewerLauncherApp::update,
-        gui::ViewerLauncherApp::view,
-    )
-    .subscription(gui::ViewerLauncherApp::subscription)
-    .title(|app: &gui::ViewerLauncherApp| format!("Slide Viewer - {}", app.window_title()))
-    .theme(|app: &gui::ViewerLauncherApp| {
-        match app.theme() {
-            | theme::ViewerTheme::Light => iced::Theme::Light,
-            | theme::ViewerTheme::Dark => iced::Theme::Dark,
-        }
-    })
-    .window_size(iced::Size::new(1080.0, 720.0))
-    .centered()
-    .resizable(true)
-    .run()?;
-
+    gpui_platform::application()
+        .with_assets(gpui_kit_assets::AllAssets)
+        .with_quit_mode(gpui::QuitMode::LastWindowClosed)
+        .run(move |cx: &mut gpui::App| {
+            gpui_component::init(cx);
+            crate::theme::sync_viewer_component_theme(crate::theme::ViewerTheme::Dark, cx);
+            let bounds =
+                gpui::Bounds::centered(None, gpui::size(gpui::px(1180.0), gpui::px(780.0)), cx);
+            let opening = cx.open_window(
+                gpui::WindowOptions {
+                    window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(gpui::size(gpui::px(900.0), gpui::px(620.0))),
+                    ..gpui_component::TitleBar::window_options()
+                },
+                {
+                    let animation = animation.clone();
+                    move |window, cx| {
+                        let view = cx.new(|cx| {
+                            gui::ViewerLauncherView::new(window, cx, animation.clone(), fullscreen)
+                        });
+                        cx.new(|cx| gpui_component::Root::new(view, window, cx))
+                    }
+                },
+            );
+            cx.spawn(async move |_| {
+                let _ = opening.await;
+            })
+            .detach();
+            cx.activate(true);
+        });
     Ok(())
 }
 

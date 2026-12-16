@@ -872,7 +872,7 @@ impl CompilerBridge {
         svg_content: &str,
         scale: f32,
         bg_color: Option<tiny_skia::Color>,
-    ) -> Option<iced::widget::image::Handle> {
+    ) -> Option<crate::ui::image::ImageHandle> {
         let opt = usvg::Options::default();
         let resolvers = usvg::Resolvers::default();
         let tree = usvg::Tree::from_str(svg_content, &opt, &resolvers).ok()?;
@@ -890,18 +890,18 @@ impl CompilerBridge {
         let transform = tiny_skia::Transform::from_scale(s, s);
         resvg::render(&tree, transform, &mut pixmap.as_mut());
 
-        Some(iced::widget::image::Handle::from_rgba(
+        Some(crate::ui::image::ImageHandle::from_rgba(
             width,
             height,
             pixmap.take(),
         ))
     }
 
-    /// Pre-render a slide's SVG markup into an iced image Handle for cached raster rendering.
+    /// Pre-render a slide's SVG markup into a GPUI-renderable image handle for cached raster rendering.
     pub fn render_slide_to_image(
         slide_svg: &str,
         target_width: f32,
-    ) -> Option<iced::widget::image::Handle> {
+    ) -> Option<crate::ui::image::ImageHandle> {
         let opt = usvg::Options::default();
         let resolvers = usvg::Resolvers::default();
         let tree = usvg::Tree::from_str(slide_svg, &opt, &resolvers).ok()?;
@@ -921,7 +921,7 @@ impl CompilerBridge {
         &self,
         formula: &str,
         is_dark: bool,
-    ) -> Option<iced::widget::image::Handle> {
+    ) -> Option<crate::ui::image::ImageHandle> {
         let text_color = if is_dark {
             "e2e8f0"
         } else {
@@ -954,7 +954,7 @@ impl CompilerBridge {
         code: &str,
         language: &str,
         is_dark: bool,
-    ) -> Option<iced::widget::image::Handle> {
+    ) -> Option<crate::ui::image::ImageHandle> {
         let text_color = if is_dark {
             "e2e8f0"
         } else {

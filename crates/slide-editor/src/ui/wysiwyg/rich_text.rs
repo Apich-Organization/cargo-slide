@@ -1,128 +1,27 @@
-//! Typst inline rich-text parser/renderer, color spec parsers, input styles,
-//! and structured callout body renderer.
+//! Typst inline rich-text parser and GPUI renderer, plus structured callout bodies.
 
-use crate::app::Message;
 use crate::model::typst_utils::extract_inner_content_block;
 use crate::model::typst_utils::extract_named_string;
 use crate::model::typst_utils::find_balanced_closing_bracket;
 use crate::model::typst_utils::find_balanced_closing_paren;
 use crate::ui::theme::AppTheme;
-use crate::ui::theme::{
-    self,
-};
-use iced::Alignment;
-use iced::Background;
-use iced::Color;
-use iced::Element;
-use iced::Length;
-use iced::border::Border;
-use iced::border::{
-    self,
-};
-use iced::widget::Space;
-use iced::widget::column;
-use iced::widget::container;
-use iced::widget::rich_text;
-use iced::widget::row;
-use iced::widget::span;
-use iced::widget::text;
-use iced::widget::text_input;
+use gpui::AnyElement;
+use gpui::FontStyle;
+use gpui::FontWeight;
+use gpui::HighlightStyle;
+use gpui::Hsla;
+use gpui::IntoElement;
+use gpui::ParentElement as _;
+use gpui::Styled;
+use gpui::StyledText;
+use gpui::div;
+use gpui::px;
+use gpui::relative;
 
 type FormattedSegment<'a> = (&'a str, Option<&'a str>, bool, bool, bool, bool);
 type DelimiterMatch<'a> = (usize, char, usize, usize, Option<&'a str>, usize);
 
-fn intern_font_name(name: &str) -> &'static str {
-    use std::collections::HashSet;
-    use std::sync::Mutex;
-    static INTERNED: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
-    let mut lock = INTERNED.lock().unwrap_or_else(|p| p.into_inner());
-    let set = lock.get_or_insert_with(HashSet::new);
-    if let Some(&s) = set.get(name) {
-        s
-    } else {
-        let leaked: &'static str = Box::leak(name.to_string().into_boxed_str());
-        set.insert(leaked);
-        leaked
-    }
-}
-
-/// Parse Typst inline markup (`*bold*`, `_italic_`, `` `code` ``, `$math$`,
-/// `#font("...")[...]`, `#text(font: "...")[...]`) into iced `rich_text` spans.
 #[must_use]
-pub fn render_rich_text<'a>(
-    raw_text: &'a str,
-    base_size: f32,
-    base_color: Color,
-    theme: AppTheme,
-) -> Element<'a, Message> {
-    let mut spans = Vec::new();
-    let mut segments = Vec::new();
-
-    parse_typst_segments(raw_text, None, false, false, &mut segments);
-
-    for (seg_text, custom_font, bold, italic, code, math) in segments {
-        if seg_text.is_empty() {
-            continue;
-        }
-        let (font, color) = if code {
-            let code_color = if theme.is_dark() {
-                Color::from_rgb(0.95, 0.75, 0.40)
-            } else {
-                Color::from_rgb(0.70, 0.25, 0.10)
-            };
-            (iced::Font::MONOSPACE, code_color)
-        } else if math {
-            (
-                iced::Font {
-                    style: iced::font::Style::Italic,
-                    ..iced::Font::DEFAULT
-                },
-                theme.accent(),
-            )
-        } else {
-            let weight = if bold {
-                iced::font::Weight::Bold
-            } else {
-                iced::font::Weight::Normal
-            };
-            let style = if italic {
-                iced::font::Style::Italic
-            } else {
-                iced::font::Style::Normal
-            };
-            let family = if let Some(fname) = custom_font {
-                iced::font::Family::Name(intern_font_name(fname))
-            } else {
-                iced::font::Family::SansSerif
-            };
-            (
-                iced::Font {
-                    family,
-                    weight,
-                    style,
-                    ..iced::Font::DEFAULT
-                },
-                base_color,
-            )
-        };
-        spans.push(span(seg_text).font(font).color(color));
-    }
-
-    if spans.is_empty() {
-        text(raw_text)
-            .size(base_size)
-            .wrapping(iced::widget::text::Wrapping::Word)
-            .color(base_color)
-            .into()
-    } else {
-        rich_text(spans)
-            .size(base_size)
-            .wrapping(iced::widget::text::Wrapping::Word)
-            .on_link_click(iced::never)
-            .into()
-    }
-}
-
 fn parse_typst_segments<'a>(
     input: &'a str,
     font_family: Option<&'a str>,
@@ -314,126 +213,81 @@ fn parse_typst_segments<'a>(
 
         let next_start = full_end + 1;
         if next_start < input.len() {
-            parse_typst_segments(&input[next_start..], font_family, is_bold, is_italic, out);
+            let _ =
+                parse_typst_segments(&input[next_start..], font_family, is_bold, is_italic, out);
         }
     } else {
         out.push((input, font_family, is_bold, is_italic, false, false));
     }
 }
 
+/// Parse Typst inline markup (`*bold*`, `_italic_`, `` `code` ``, `$math$`,
+/// `#font("...")[...]`, `#text(font: "...")[...]`) into GPUI rich text.
 #[must_use]
-pub fn clean_input_style(
+pub fn render_rich_text(
+    raw_text: &str,
+    base_size: f32,
+    base_color: Hsla,
     theme: AppTheme,
-    text_color: Color,
-) -> text_input::Style {
-    text_input::Style {
-        background: Background::Color(Color::TRANSPARENT),
-        border: Border::default(),
-        icon: theme.text_muted(),
-        placeholder: theme.text_muted(),
-        value: text_color,
-        selection: Color::from_rgba(0.2, 0.5, 0.9, 0.25),
-    }
-}
+) -> AnyElement {
+    let mut segments = Vec::new();
+    let _ = parse_typst_segments(raw_text, None, false, false, &mut segments);
 
-#[must_use]
-pub fn bordered_input_style(
-    theme: AppTheme,
-    text_color: Color,
-) -> text_input::Style {
-    text_input::Style {
-        background: Background::Color(Color::from_rgba(0.5, 0.5, 0.5, 0.06)),
-        border: Border {
-            color: Color::from_rgba(0.5, 0.5, 0.5, 0.15),
-            width: 0.5,
-            radius: border::Radius::from(3.0),
-        },
-        icon: theme.text_muted(),
-        placeholder: theme.text_muted(),
-        value: text_color,
-        selection: Color::from_rgba(0.2, 0.5, 0.9, 0.25),
+    let mut full = String::new();
+    let mut highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
+    for (seg_text, _custom_font, bold, italic, code, math) in segments {
+        if seg_text.is_empty() {
+            continue;
+        }
+        let start = full.len();
+        full.push_str(seg_text);
+        let end = full.len();
+        let (color, weight, style) = if code {
+            let code_color = if theme.is_dark() {
+                gpui::rgb(0xf2bf66).into()
+            } else {
+                gpui::rgb(0xb2401a).into()
+            };
+            (code_color, None, None)
+        } else if math {
+            (theme.accent(), None, Some(FontStyle::Italic))
+        } else {
+            let weight = if bold {
+                Some(FontWeight::BOLD)
+            } else {
+                None
+            };
+            let style = if italic {
+                Some(FontStyle::Italic)
+            } else {
+                None
+            };
+            (base_color, weight, style)
+        };
+        highlights.push((
+            start..end,
+            HighlightStyle {
+                color: Some(color),
+                font_weight: weight,
+                font_style: style,
+                ..Default::default()
+            },
+        ));
     }
-}
 
-#[must_use]
-pub fn parse_hex_color(hex: &str) -> Option<Color> {
-    let clean = hex.trim().trim_start_matches('#').trim_matches('"');
-    if clean.len() == 6 {
-        let r = u8::from_str_radix(&clean[0..2], 16).ok()? as f32 / 255.0;
-        let g = u8::from_str_radix(&clean[2..4], 16).ok()? as f32 / 255.0;
-        let b = u8::from_str_radix(&clean[4..6], 16).ok()? as f32 / 255.0;
-        Some(Color::from_rgb(r, g, b))
-    } else if clean.len() == 8 {
-        let r = u8::from_str_radix(&clean[0..2], 16).ok()? as f32 / 255.0;
-        let g = u8::from_str_radix(&clean[2..4], 16).ok()? as f32 / 255.0;
-        let b = u8::from_str_radix(&clean[4..6], 16).ok()? as f32 / 255.0;
-        let a = u8::from_str_radix(&clean[6..8], 16).ok()? as f32 / 255.0;
-        Some(Color::from_rgba(r, g, b, a))
-    } else if clean.len() == 3 {
-        let r = clean.get(0..1)?;
-        let g = clean.get(1..2)?;
-        let b = clean.get(2..3)?;
-        let r_val = u8::from_str_radix(&format!("{r}{r}"), 16).ok()? as f32 / 255.0;
-        let g_val = u8::from_str_radix(&format!("{g}{g}"), 16).ok()? as f32 / 255.0;
-        let b_val = u8::from_str_radix(&format!("{b}{b}"), 16).ok()? as f32 / 255.0;
-        Some(Color::from_rgb(r_val, g_val, b_val))
+    let text_content = if full.is_empty() {
+        raw_text.to_string()
     } else {
-        None
-    }
-}
+        full
+    };
 
-/// Parse stroke or accent color spec into an Iced Color
-#[must_use]
-pub fn parse_color_spec(
-    spec: &str,
-    theme: AppTheme,
-) -> Option<Color> {
-    let trimmed = spec.trim().trim_matches('"');
-    if trimmed.contains("accent-cyan") {
-        return Some(Color::from_rgb(0.06, 0.72, 0.50));
-    }
-    if trimmed.contains("accent-orange") {
-        return Some(Color::from_rgb(0.96, 0.62, 0.05));
-    }
-    if trimmed.contains("accent-red") {
-        return Some(Color::from_rgb(0.94, 0.27, 0.27));
-    }
-    if trimmed.contains("accent-purple") {
-        return Some(Color::from_rgb(0.65, 0.40, 0.95));
-    }
-    if trimmed.contains("accent-yellow") {
-        return Some(Color::from_rgb(0.95, 0.75, 0.15));
-    }
-    if trimmed.contains("accent-dark") {
-        return Some(Color::from_rgb(0.12, 0.43, 0.92));
-    }
-    if trimmed.contains("accent") {
-        return Some(theme.accent());
-    }
-
-    if let Some(pos) = trimmed.find("rgb(") {
-        let inside = trimmed[pos + 4..].trim_end_matches(')').trim();
-        if inside.starts_with('"') || inside.starts_with('#') {
-            return parse_hex_color(inside);
-        }
-        let parts: Vec<&str> = inside.split(',').collect();
-        if parts.len() >= 3 {
-            let r = parts[0].trim().parse::<f32>().ok()? / 255.0;
-            let g = parts[1].trim().parse::<f32>().ok()? / 255.0;
-            let b = parts[2].trim().parse::<f32>().ok()? / 255.0;
-            return Some(Color::from_rgb(
-                r.clamp(0.0, 1.0),
-                g.clamp(0.0, 1.0),
-                b.clamp(0.0, 1.0),
-            ));
-        }
-    }
-
-    if trimmed.starts_with('#') {
-        return parse_hex_color(trimmed);
-    }
-
-    None
+    let styled = StyledText::new(text_content).with_highlights(highlights);
+    div()
+        .text_size(px(base_size))
+        .line_height(relative(1.45))
+        .text_color(base_color)
+        .child(styled)
+        .into_any_element()
 }
 
 /// Structured elements parsed from a callout body
@@ -619,203 +473,123 @@ pub fn parse_callout_segments<'a>(body: &'a str) -> Vec<CalloutSegment<'a>> {
 
 /// Renders structured callout body content, including fenced code blocks,
 /// nested #code-window mockups, bullet lists, and formatted paragraphs.
+///
+/// Render a structured callout body (code blocks, bullets, numbered lists,
+/// paragraphs) as a GPUI element.
 #[must_use]
-pub fn render_callout_body<'a>(
-    body: &'a str,
+pub fn render_callout_body(
+    body: &str,
     theme: AppTheme,
-    accent_color: Color,
-    scale: f32,
-) -> Element<'a, Message> {
+    accent: Hsla,
+    font_size: f32,
+) -> AnyElement {
     let segments = parse_callout_segments(body);
-    let mut col = column![]
-        .spacing((5.0 * scale).max(3.0))
-        .width(Length::Fill);
-    let mut num_counter = 1usize;
+    let mut col = div().flex().flex_col().gap_1();
+    let text_color = theme.text_primary();
+    let muted = theme.text_secondary();
 
     for seg in segments {
         match seg {
-            | CalloutSegment::CodeBlock { lang, code } => {
-                let lang_display = if lang.is_empty() {
-                    "CODE".to_string()
-                } else {
-                    lang.to_uppercase()
-                };
-
-                let lang_badge = container(
-                    text(lang_display)
-                        .size(8.5)
-                        .font(iced::Font::MONOSPACE)
-                        .color(theme.text_muted()),
-                )
-                .padding([1, 5])
-                .style(move |_| {
-                    container::Style {
-                        background: Some(Background::Color(theme.bg_subtle())),
-                        border: border::rounded(theme::RADIUS_XS),
-                        ..container::Style::default()
-                    }
-                });
-
-                let code_header = row![Space::new().width(Length::Fill), lang_badge,]
-                    .align_y(Alignment::Center)
-                    .padding([2, 6]);
-
-                let code_text = text(code)
-                    .size((11.0 * scale).max(9.5))
-                    .font(iced::Font::MONOSPACE)
-                    .color(if theme.is_dark() {
-                        Color::from_rgb(0.92, 0.94, 0.98)
-                    } else {
-                        Color::from_rgb(0.12, 0.14, 0.18)
-                    });
-
-                let code_content = container(code_text).padding([4, 8]).width(Length::Fill);
-
-                let code_card = container(column![code_header, code_content].spacing(1))
-                    .width(Length::Fill)
-                    .style(move |_| {
-                        container::Style {
-                            background: Some(Background::Color(if theme.is_dark() {
-                                Color::from_rgb(0.07, 0.09, 0.12)
-                            } else {
-                                Color::from_rgb(0.95, 0.96, 0.98)
-                            })),
-                            border: Border {
-                                color: theme.border_subtle(),
-                                width: 0.5,
-                                radius: border::Radius::from(theme::RADIUS_SM),
-                            },
-                            ..container::Style::default()
-                        }
-                    });
-
-                col = col.push(code_card);
-            },
-
-            | CalloutSegment::CodeWindow { title, code } => {
-                let dots = row![
-                    container(
-                        Space::new()
-                            .width(Length::Fixed(5.0))
-                            .height(Length::Fixed(5.0))
-                    )
-                    .style(|_| {
-                        container::Style {
-                            background: Some(Background::Color(Color::from_rgb(1.0, 0.37, 0.34))),
-                            border: border::rounded(theme::RADIUS_FULL),
-                            ..container::Style::default()
-                        }
-                    }),
-                    container(
-                        Space::new()
-                            .width(Length::Fixed(5.0))
-                            .height(Length::Fixed(5.0))
-                    )
-                    .style(|_| {
-                        container::Style {
-                            background: Some(Background::Color(Color::from_rgb(1.0, 0.74, 0.18))),
-                            border: border::rounded(theme::RADIUS_FULL),
-                            ..container::Style::default()
-                        }
-                    }),
-                    container(
-                        Space::new()
-                            .width(Length::Fixed(5.0))
-                            .height(Length::Fixed(5.0))
-                    )
-                    .style(|_| {
-                        container::Style {
-                            background: Some(Background::Color(Color::from_rgb(0.15, 0.79, 0.25))),
-                            border: border::rounded(theme::RADIUS_FULL),
-                            ..container::Style::default()
-                        }
-                    }),
-                ]
-                .spacing(3)
-                .align_y(Alignment::Center);
-
-                let win_header = row![
-                    dots,
-                    text(title)
-                        .size(9.0)
-                        .color(theme.text_secondary())
-                        .font(iced::Font::MONOSPACE),
-                    Space::new().width(Length::Fill),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center)
-                .padding([3, 8]);
-
-                let code_text = text(code)
-                    .size((11.0 * scale).max(9.5))
-                    .font(iced::Font::MONOSPACE)
-                    .color(theme.text_primary());
-
-                let code_content = container(code_text).padding([4, 8]).width(Length::Fill);
-
-                let win_card = container(column![win_header, code_content].spacing(1))
-                    .width(Length::Fill)
-                    .style(move |_| theme::code_block_container_style(theme));
-
-                col = col.push(win_card);
-            },
-
-            | CalloutSegment::Bullet { text: item_text } => {
-                num_counter = 1;
-                let bullet_dot = text("•").size((13.0 * scale).max(10.5)).color(accent_color);
-                let text_elem = container(render_rich_text(
-                    item_text,
-                    (12.0 * scale).max(10.0),
-                    theme.text_primary(),
-                    theme,
-                ))
-                .width(Length::Fill);
-                let bullet_row = row![bullet_dot, text_elem]
-                    .spacing(6)
-                    .width(Length::Fill)
-                    .align_y(Alignment::Start);
-                col = col.push(bullet_row);
-            },
-
-            | CalloutSegment::Numbered { num, text: item_text } => {
-                let num_str = if num == "+" {
-                    let s = format!("{num_counter}.");
-                    num_counter += 1;
-                    s
-                } else if num.ends_with('.') {
-                    num.to_string()
-                } else {
-                    format!("{num}.")
-                };
-                let num_label = text(num_str)
-                    .size((11.5 * scale).max(9.5))
-                    .color(accent_color);
-                let text_elem = container(render_rich_text(
-                    item_text,
-                    (12.0 * scale).max(10.0),
-                    theme.text_primary(),
-                    theme,
-                ))
-                .width(Length::Fill);
-                let num_row = row![num_label, text_elem]
-                    .spacing(6)
-                    .width(Length::Fill)
-                    .align_y(Alignment::Start);
-                col = col.push(num_row);
-            },
-
-            | CalloutSegment::Paragraph(para_text) => {
-                num_counter = 1;
-                let para_elem = render_rich_text(
-                    para_text,
-                    (12.0 * scale).max(10.0),
-                    theme.text_primary(),
-                    theme,
+            | CalloutSegment::CodeBlock { lang: _, code } => {
+                col = col.child(
+                    div()
+                        .w_full()
+                        .rounded(px(8.0))
+                        .bg(theme.code_bg())
+                        .border_1()
+                        .border_color(theme.border_subtle())
+                        .px_3()
+                        .py_2()
+                        .font_family("monospace")
+                        .text_size(px((font_size - 1.5).max(9.0)))
+                        .text_color(text_color)
+                        .child(code.to_string()),
                 );
-                col = col.push(container(para_elem).width(Length::Fill));
+            },
+            | CalloutSegment::CodeWindow { title, code } => {
+                col = col.child(
+                    div()
+                        .w_full()
+                        .rounded(px(8.0))
+                        .bg(theme.code_bg())
+                        .border_1()
+                        .border_color(theme.border_subtle())
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .px_3()
+                                .py_1()
+                                .bg(theme.bg_subtle())
+                                .text_size(px(10.0))
+                                .text_color(muted)
+                                .child(title.to_string()),
+                        )
+                        .child(
+                            div()
+                                .px_3()
+                                .py_2()
+                                .font_family("monospace")
+                                .text_size(px((font_size - 1.5).max(9.0)))
+                                .text_color(text_color)
+                                .child(code.to_string()),
+                        ),
+                );
+            },
+            | CalloutSegment::Bullet { text } => {
+                col = col.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_start()
+                        .gap_2()
+                        .child(
+                            div()
+                                .mt(px(1.0))
+                                .text_size(px(font_size))
+                                .text_color(accent)
+                                .child("•"),
+                        )
+                        .child(render_rich_text(text, font_size, text_color, theme)),
+                );
+            },
+            | CalloutSegment::Numbered { num, text } => {
+                col = col.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_start()
+                        .gap_2()
+                        .child(
+                            div()
+                                .min_w(px(18.0))
+                                .text_size(px(font_size))
+                                .text_color(accent)
+                                .child(num.to_string()),
+                        )
+                        .child(render_rich_text(text, font_size, text_color, theme)),
+                );
+            },
+            | CalloutSegment::Paragraph(text) => {
+                if !text.trim().is_empty() {
+                    col = col.child(render_rich_text(text, font_size, text_color, theme));
+                }
             },
         }
     }
+    col.into_any_element()
+}
 
-    col.into()
+/// Compatibility re-export: parse a hex color spec.
+#[must_use]
+pub fn parse_hex_color(hex: &str) -> Option<Hsla> {
+    crate::ui::theme::parse_hex_color(hex)
+}
+
+/// Compatibility re-export: resolve a color specification.
+#[must_use]
+pub fn parse_color_spec(
+    spec: &str,
+    theme: AppTheme,
+) -> Option<Hsla> {
+    crate::ui::theme::parse_color_spec(spec, theme)
 }

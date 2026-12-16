@@ -17,7 +17,10 @@ path = "src/main.rs"
 [dependencies]
 slide-core.workspace = true
 slide-theme.workspace = true
-iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "x11", "wayland", "image", "svg", "thread-pool", "advanced"] }
+gpui.workspace = true
+gpui-component.workspace = true
+gpui_platform.workspace = true
+gpui-kit-assets.workspace = true
 clap.workspace = true
 tempfile.workspace = true
 serde.workspace = true
@@ -30,6 +33,8 @@ rfd = "0.18"
 typst-syntax = "0.15"
 regex = "1.13"
 open.workspace = true
+
+smallvec = "1"
 
 [lints]
 

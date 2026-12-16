@@ -1,7 +1,23 @@
-//! Binary launcher for Slide Editor (`slide-editor`).
+//! Binary launcher for Slide Editor (`slide-editor`) built on GPUI v0.3.
+
+#![allow(
+    missing_docs,
+    clippy::pedantic,
+    clippy::nursery,
+    clippy::single_call_fn,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
 
 use clap::Parser;
-use slide_editor::multi_window::MultiWindowApp;
+use slide_editor::ui::gpui_editor::open_editor_window;
+use slide_editor::ui::theme::AppTheme;
+use slide_editor::ui::theme::sync_component_theme;
 use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
@@ -20,7 +36,7 @@ struct Args {
     dark: bool,
 }
 
-fn main() -> iced::Result {
+fn main() {
     let args = Args::parse();
     let initial_file = args.file.map(|p| {
         if p.is_absolute() {
@@ -35,13 +51,20 @@ fn main() -> iced::Result {
     });
     let dark_mode = args.dark;
 
-    iced::daemon(
-        move || MultiWindowApp::boot(initial_file.clone(), dark_mode),
-        MultiWindowApp::update,
-        MultiWindowApp::view,
-    )
-    .subscription(MultiWindowApp::subscription)
-    .title(MultiWindowApp::title)
-    .theme(MultiWindowApp::theme)
-    .run()
+    gpui_platform::application()
+        .with_assets(gpui_kit_assets::AllAssets)
+        .with_quit_mode(gpui::QuitMode::LastWindowClosed)
+        .run(move |cx: &mut gpui::App| {
+            gpui_component::init(cx);
+            sync_component_theme(
+                if dark_mode {
+                    AppTheme::Dark
+                } else {
+                    AppTheme::Light
+                },
+                cx,
+            );
+            open_editor_window(cx, initial_file.clone(), dark_mode);
+            cx.activate(true);
+        });
 }

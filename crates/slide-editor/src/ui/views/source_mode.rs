@@ -1,181 +1,250 @@
-//! Source Mode: full document Typst code editor.
+//! Source mode: full-document Typst code editor with line numbers and syntax highlighting (GPUI).
+use gpui::InteractiveElement as _;
+use gpui::StyledImage as _;
 
 use crate::app::Message;
-use crate::ui::theme::AppTheme;
-use crate::ui::theme::{
-    self,
-};
-use crate::ui::typst_highlighter::TypstHighlightSettings;
-use crate::ui::typst_highlighter::TypstHighlighter;
-use crate::ui::typst_highlighter::to_typst_format;
-use iced::Alignment;
-use iced::Element;
-use iced::Length;
-use iced::widget::Space;
-use iced::widget::column;
-use iced::widget::container;
-use iced::widget::image;
-use iced::widget::row;
-use iced::widget::stack;
-use iced::widget::text;
-use iced::widget::text_editor;
+use crate::app::SlideEditorApp;
+use crate::ui::theme::RADIUS_LG;
+use crate::ui::theme::RADIUS_MD;
+use crate::ui::theme::with_alpha;
+use crate::ui::widgets::Dispatcher;
+use crate::ui::widgets::badge;
+use crate::ui::widgets::ghost_button;
+use crate::ui::widgets::icon;
+use crate::ui::widgets::secondary_icon_button;
+use crate::ui::widgets::section_label;
+use gpui::AnyElement;
+use gpui::Entity;
+use gpui::FontWeight;
+use gpui::IntoElement;
+use gpui::ParentElement as _;
+use gpui::StatefulInteractiveElement as _;
+use gpui::Styled;
+use gpui::div;
+use gpui::img;
+use gpui::px;
+use gpui::relative;
+use gpui_component::Sizable as _;
+use gpui_component::input::Editor;
+use gpui_component::input::EditorState;
+use gpui_kit_assets::IconName;
 
-/// Render the full document source code editor
+/// Render Source mode.
 #[must_use]
-pub fn view_source_mode<'a>(
-    theme: AppTheme,
-    content: &'a text_editor::Content,
-    file_path: Option<&'a std::path::Path>,
-    line_count: usize,
-    hover_formula: Option<&'a str>,
-    equation_images: &'a std::collections::HashMap<String, image::Handle>,
-) -> Element<'a, Message> {
-    let path_label = file_path.map_or("Untitled (Unsaved)", |p| p.to_str().unwrap_or("Document"));
+pub fn render_source_mode(
+    app: &SlideEditorApp,
+    dispatch: &Dispatcher,
+    editor_state: &Entity<EditorState>,
+) -> AnyElement {
+    let theme = app.theme;
+    let path_label = app
+        .doc
+        .file_path
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| format!("{} (unsaved)", app.doc.title));
+    let line_count = app.doc.source_text.lines().count().max(1);
+    let char_count = app.doc.source_text.chars().count();
 
-    let header = row![
-        text(format!("SOURCE CODE: {path_label}"))
-            .size(11)
-            .color(theme.text_muted()),
-        Space::new().width(Length::Fill),
-        text(format!("{line_count} lines"))
-            .size(11)
-            .color(theme.text_secondary())
-    ]
-    .align_y(Alignment::Center)
-    .padding([8, 16]);
-
-    let editor = text_editor(content)
-        .id(iced::widget::Id::new("source_mode_editor"))
-        .placeholder("// Write Typst markup here...")
-        .wrapping(iced::widget::text::Wrapping::Word)
-        .style(move |_theme, _status| theme::editor_style(theme))
-        .highlight_with::<TypstHighlighter>(
-            TypstHighlightSettings {
-                is_dark: theme.is_dark(),
-            },
-            to_typst_format,
+    let header = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .w_full()
+        .px(px(14.0))
+        .py(px(9.0))
+        .flex_shrink_0()
+        .bg(theme.bg_surface_solid())
+        .border_b_1()
+        .border_color(theme.border_subtle())
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .min_w(px(0.0))
+                .child(section_label("TYPST SOURCE", theme))
+                .child(badge(
+                    format!("{line_count} lines"),
+                    theme.text_secondary(),
+                    theme.bg_subtle(),
+                ))
+                .child(badge(
+                    format!("{char_count} chars"),
+                    theme.text_secondary(),
+                    theme.bg_subtle(),
+                ))
+                .child(
+                    div()
+                        .min_w(px(0.0))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(10.5))
+                        .text_color(theme.text_muted())
+                        .child(path_label),
+                ),
         )
-        .on_action(Message::SourceEditorAction);
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .flex_shrink_0()
+                .child(ghost_button(
+                    "source-find",
+                    "Find & Replace",
+                    dispatch,
+                    Message::OpenSearchModal,
+                ))
+                .child(ghost_button(
+                    "source-save",
+                    "Save",
+                    dispatch,
+                    Message::SaveDocument,
+                ))
+                .child(secondary_icon_button(
+                    "source-preview",
+                    IconName::Eye,
+                    "Live Preview",
+                    dispatch,
+                    Message::SwitchMode(crate::app::EditorMode::LivePreview),
+                )),
+        );
 
-    // Live math formula hover preview card
-    let math_preview_card: Option<Element<'a, Message>> = if let Some(formula) = hover_formula {
-        let clean = formula
-            .trim()
-            .trim_start_matches('$')
-            .trim_end_matches('$')
-            .trim();
-        let eq_img = equation_images
-            .get(formula)
-            .or_else(|| equation_images.get(clean));
-
-        let header_row = row![
-            text("MATH FORMULA PREVIEW")
-                .size(10)
-                .font(iced::Font {
-                    weight: iced::font::Weight::Bold,
-                    ..iced::Font::DEFAULT
-                })
-                .color(theme.accent()),
-            Space::new().width(Length::Fill),
-            text(formula).size(10).color(theme.text_muted()),
-        ]
-        .align_y(Alignment::Center);
-
-        let img_element: Element<'a, Message> = if let Some(handle) = eq_img {
-            image(handle.clone())
-                .width(Length::Shrink)
-                .height(Length::Shrink)
-                .into()
-        } else {
-            text("Rendering formula...")
-                .size(11)
-                .color(theme.text_secondary())
-                .into()
-        };
-
-        let card = container(
-            column![
-                header_row,
-                container(img_element)
-                    .padding([4, 8])
-                    .align_x(Alignment::Center)
-            ]
-            .spacing(6),
-        )
-        .padding(10)
-        .style(move |_| {
-            container::Style {
-                background: Some(iced::Background::Color(theme.bg_surface())),
-                border: iced::border::Border {
-                    color: theme.accent().scale_alpha(0.7),
-                    width: 1.5,
-                    radius: iced::border::Radius::from(6.0),
-                },
-                shadow: iced::Shadow {
-                    color: iced::Color::BLACK.scale_alpha(0.35),
-                    offset: iced::Vector::new(0.0, 3.0),
-                    blur_radius: 8.0,
-                },
-                ..container::Style::default()
-            }
-        });
-
-        Some(
-            container(card)
-                .padding(iced::Padding {
-                    top: 0.0,
-                    right: 20.0,
-                    bottom: 20.0,
-                    left: 0.0,
-                })
-                .into(),
-        )
-    } else {
-        None
-    };
-
-    let editor_card = container(editor)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding(14)
-        .style(move |_| theme::slide_card_style(theme, false));
-
-    let editor_area: Element<'a, Message> = if let Some(math_hud) = math_preview_card {
-        stack![
-            editor_card,
-            container(math_hud)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_x(Alignment::End)
-                .align_y(Alignment::End),
-        ]
-        .into()
-    } else {
-        editor_card.into()
-    };
-
-    let content_col = column![
-        header,
-        container(editor_area)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .padding(iced::Padding {
-                top: 0.0,
-                right: 16.0,
-                bottom: 16.0,
-                left: 16.0
-            })
-    ]
-    .height(Length::Fill);
-
-    container(content_col)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(move |_| {
-            container::Style {
-                background: Some(iced::Background::Color(theme.bg_canvas())),
-                ..container::Style::default()
+    let editor_area = div()
+        .id("source-editor-area")
+        .flex_1()
+        .min_h(px(0.0))
+        .w_full()
+        .overflow_hidden()
+        .p(px(6.0))
+        .on_mouse_move({
+            let state = editor_state.clone();
+            let d = dispatch.clone();
+            move |event: &gpui::MouseMoveEvent, window, cx| {
+                let formula = {
+                    let st = state.read(cx);
+                    st.hit_test(event.position)
+                        .and_then(|hit| hit.row)
+                        .and_then(|row| {
+                            let text = st.value().to_string();
+                            text.lines()
+                                .nth(row)
+                                .and_then(crate::model::ast_engine::extract_math_formula_from_line)
+                        })
+                };
+                d.send(Message::HoverFormula(formula), window, cx);
             }
         })
-        .into()
+        .on_hover({
+            let d = dispatch.clone();
+            move |hovered, window, cx| {
+                if !*hovered {
+                    d.send(Message::HoverFormula(None), window, cx);
+                }
+            }
+        })
+        .child(
+            Editor::new(editor_state)
+                .h_full()
+                .w_full()
+                .bordered(false)
+                .appearance(false),
+        );
+
+    let mut root = div()
+        .relative()
+        .flex_1()
+        .min_w(px(0.0))
+        .min_h(px(0.0))
+        .h_full()
+        .p(px(12.0))
+        .bg(theme.bg_canvas())
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .rounded(px(RADIUS_LG))
+                .bg(theme.bg_card())
+                .border_1()
+                .border_color(theme.border_color())
+                .overflow_hidden()
+                .child(header)
+                .child(editor_area),
+        );
+
+    if let Some(formula) = app.active_hover_formula.as_deref() {
+        let mut hud = div()
+            .absolute()
+            .right(px(26.0))
+            .bottom(px(26.0))
+            .w(px(340.0))
+            .rounded(px(RADIUS_MD))
+            .bg(theme.bg_elevated())
+            .border_1()
+            .border_color(with_alpha(theme.accent(), 0.55))
+            .shadow_lg()
+            .p(px(12.0))
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        icon(IconName::Sigma)
+                            .with_size(px(12.0))
+                            .text_color(theme.accent()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.accent())
+                            .child("FORMULA PREVIEW"),
+                    ),
+            );
+        if let Some(eq_img) = app.equation_images.get(formula) {
+            hud = hud.child(
+                div()
+                    .w_full()
+                    .rounded(px(8.0))
+                    .bg(theme.bg_card())
+                    .border_1()
+                    .border_color(theme.border_subtle())
+                    .p_2()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        img(eq_img.to_render_image())
+                            .max_w_full()
+                            .max_h(px(120.0))
+                            .object_fit(gpui::ObjectFit::Contain),
+                    ),
+            );
+        }
+        hud = hud.child(
+            div()
+                .w_full()
+                .font_family("monospace")
+                .text_size(px(10.5))
+                .line_height(relative(1.45))
+                .text_color(theme.text_secondary())
+                .child(formula.to_string()),
+        );
+        root = root.child(hud);
+    }
+
+    root.into_any_element()
 }

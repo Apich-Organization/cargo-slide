@@ -1,6 +1,9 @@
 //! Main application state machine and event dispatcher.
 
+mod handlers_background;
+mod handlers_color;
 mod handlers_document;
+mod handlers_theme;
 mod handlers_wysiwyg;
 
 use crate::compiler_bridge::CompilerBridge;
@@ -11,37 +14,29 @@ use crate::model::ast_engine::TypstDocumentEngine;
 use crate::model::ast_engine::WysiwygBlock;
 use crate::model::ast_engine::instrument_source_for_focus;
 use crate::model::ast_engine::parse_length_to_pt;
-use crate::ui::inspector::view_inspector;
-use crate::ui::modals::view_error_details_modal;
-use crate::ui::modals::view_export_modal;
-use crate::ui::modals::view_generated_mnemonic_modal;
-use crate::ui::modals::view_open_modal;
-use crate::ui::modals::view_presentation_health_modal;
-use crate::ui::modals::view_template_library_modal;
-use crate::ui::modals::view_unsaved_changes_modal;
-use crate::ui::sidebar::view_sidebar;
-use crate::ui::statusbar::view_statusbar;
+use crate::model::background::BackgroundColor;
+use crate::model::background::BackgroundColorField;
+use crate::model::background::BackgroundEdit;
+use crate::model::background::BackgroundModalState;
 use crate::ui::theme::AppTheme;
-use crate::ui::toolbar::view_formatting_bar;
-use crate::ui::toolbar::view_toolbar;
-use crate::ui::views::focus_mode::view_focus_mode;
-use crate::ui::views::live_preview::view_live_preview;
-use crate::ui::views::source_mode::view_source_mode;
 use crate::ui::wysiwyg::ComplexElementModal;
 use crate::ui::wysiwyg::FormatAction;
 use crate::ui::wysiwyg::InsertBlockKind;
-use crate::ui::wysiwyg::slide_canvas::CanvasViewProps;
-use crate::ui::wysiwyg::view_complex_element_modal;
 
-use iced::Alignment;
-use iced::Element;
-use iced::Length;
-use iced::Subscription;
-use iced::Task;
-use iced::widget::column;
-use iced::widget::container;
-use iced::widget::row;
-use iced::widget::text_editor;
+use crate::types::GlobalEvent;
+use crate::types::Key;
+use crate::types::NamedKey;
+use crate::types::Point;
+use crate::types::Size;
+use crate::types::Subscription;
+use crate::types::Task;
+use crate::types::WindowId;
+use crate::ui::image::ImageHandle;
+use crate::ui::text as text_editor;
+use crate::ui::text::Cursor as TextCursor;
+use crate::ui::text::Position as TextPosition;
+use gpui::ParentElement as _;
+use gpui::Styled as _;
 use std::ops::Range;
 use std::path::Path;
 use std::path::PathBuf;
@@ -149,7 +144,7 @@ pub enum ActiveModal {
     },
     SlideContextMenu {
         slide_idx: usize,
-        position: Option<iced::Point>,
+        position: Option<Point>,
     },
     BlockContextMenu {
         slide_idx: usize,
@@ -157,7 +152,7 @@ pub enum ActiveModal {
         range: Range<usize>,
         block_label: String,
         block_id: String,
-        position: Option<iced::Point>,
+        position: Option<Point>,
     },
     FontSelector {
         search_query: String,
@@ -189,8 +184,73 @@ pub enum ActiveModal {
     Cheatsheet,
     GeneratedMnemonic(String),
     UnsavedChangesConfirm {
-        target_window_id: Option<iced::window::Id>,
+        target_window_id: Option<WindowId>,
     },
+    Background(BackgroundModalState),
+}
+
+/// Target that a visual color picker dialog applies its result to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ColorTarget {
+    /// A color slot inside the Background Studio modal.
+    BackgroundField(BackgroundColorField),
+    /// Slide-level `#set text(fill: ...)` inside the style wrapper.
+    SlideTextColor,
+    /// Block-level `#text(fill: ...)[...]` wrapper around a selected block.
+    ElementTextColor { slide_idx: usize, block_idx: usize },
+    /// Box/block element modal fill.
+    BoxFill,
+    /// Box/block element modal stroke color.
+    BoxStroke,
+    /// Callout stroke color.
+    CalloutStroke,
+    /// Badge fill color.
+    BadgeFill,
+    /// Badge text color.
+    BadgeTextColor,
+}
+
+/// Fine-grained edits dispatched from the visual color picker dialog.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ColorPickerEdit {
+    SetColor(BackgroundColor),
+    SetHex(String),
+    SetAlpha(u8),
+    SetHue(f32),
+    Apply,
+    Cancel,
+    Clear,
+}
+
+/// State for the reusable visual color picker dialog.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ColorPickerState {
+    pub target: ColorTarget,
+    pub title: String,
+    pub color: BackgroundColor,
+    pub hue: f32,
+    pub original: BackgroundColor,
+    pub has_existing: bool,
+}
+
+impl ColorPickerState {
+    #[must_use]
+    pub fn new(
+        target: ColorTarget,
+        title: String,
+        color: BackgroundColor,
+        has_existing: bool,
+    ) -> Self {
+        let hue = color.hue_deg();
+        Self {
+            target,
+            title,
+            original: color.clone(),
+            color,
+            hue,
+            has_existing,
+        }
+    }
 }
 
 /// State for search and replace operations (supporting regular expressions)
@@ -237,6 +297,8 @@ pub struct SlideEditorApp {
     pub compiler: CompilerBridge,
     pub compilation_status: CompilationStatus,
     pub active_modal: Option<ActiveModal>,
+    /// Visual color picker overlay (rendered above modals/inspector).
+    pub color_picker: Option<ColorPickerState>,
     // Modal states
     pub export_format: ExportFormat,
     pub export_path: String,
@@ -259,7 +321,7 @@ pub struct SlideEditorApp {
     // Hover math formula pre-render HUD state
     pub active_hover_formula: Option<String>,
     // Pre-rendered slide cache for buttery-smooth 60 FPS scrolling
-    pub slide_images: Vec<iced::widget::image::Handle>,
+    pub slide_images: Vec<ImageHandle>,
     pub slide_titles: Vec<String>,
     pub cached_svg_hashes: Vec<u64>,
     pub cached_char_count: usize,
@@ -267,8 +329,8 @@ pub struct SlideEditorApp {
     pub compilation_in_flight: bool,
     pub pending_recompile: bool,
     pub slide_view_vector: std::collections::HashSet<usize>,
-    pub equation_images: std::collections::HashMap<String, iced::widget::image::Handle>,
-    pub code_images: std::collections::HashMap<String, iced::widget::image::Handle>,
+    pub equation_images: std::collections::HashMap<String, ImageHandle>,
+    pub code_images: std::collections::HashMap<String, ImageHandle>,
     pub preview_hover_ratio: f32,
     pub dragging_block: Option<(usize, usize, f32, bool)>,
     pub dragging_spacing: Option<(usize, usize, f32)>,
@@ -279,9 +341,9 @@ pub struct SlideEditorApp {
     pub undo_stack: Vec<DocumentSnapshot>,
     pub redo_stack: Vec<DocumentSnapshot>,
     pub recent_files: Vec<String>,
-    pub window_size: iced::Size,
-    pub last_cursor_pos: Option<iced::Point>,
-    pub window_id: Option<iced::window::Id>,
+    pub window_size: Size,
+    pub last_cursor_pos: Option<Point>,
+    pub window_id: Option<WindowId>,
 }
 
 /// Undo / Redo history snapshot
@@ -375,6 +437,41 @@ pub enum Message {
         block_idx: usize,
     },
     HoverBlock(Option<(usize, usize)>),
+    /// Show (or hide) a hovered math formula preview.
+    HoverFormula(Option<String>),
+    /// Open a file picker and insert an image asset into the active slide.
+    ImportImage,
+    /// Open the Background Studio modal for the active slide.
+    OpenBackgroundModal,
+    /// Open the Background Studio modal focused on the selected block.
+    OpenElementBackgroundModal,
+    /// Remove a custom background wrapper from the active slide.
+    ClearSlideBackground,
+    /// Fine-grained edit inside the Background Studio modal.
+    Background(BackgroundEdit),
+    /// Pick an image file for the background and copy it into `assets/`.
+    BackgroundBrowseImage,
+    /// Apply the current Background Studio spec.
+    BackgroundApply,
+    /// Remove the background wrapper for the current Background Studio scope.
+    BackgroundRemove,
+    /// Open the visual color picker dialog for a target color slot.
+    OpenColorPicker {
+        target: ColorTarget,
+        title: String,
+        color: BackgroundColor,
+        has_existing: bool,
+    },
+    /// Fine-grained edits inside the visual color picker dialog.
+    ColorPicker(ColorPickerEdit),
+    /// Remove a slide-level text color while keeping any background wrapper.
+    ClearSlideTextColor,
+    /// Set the editor UI theme explicitly ("light" or "dark").
+    SetUiTheme(String),
+    /// Set the presentation deck theme ("light" or "dark").
+    SetDeckTheme(String),
+    /// Set the presentation aspect ratio ("16-9", "16-10", "4-3", "3-2").
+    SetDeckAspectRatio(String),
     CombineBlocksIntoColumns {
         slide_idx: usize,
         block_idx: usize,
@@ -469,8 +566,8 @@ pub enum Message {
         block_idx: usize,
         y: f32,
     },
-    GlobalCursorMoved(iced::Point),
-    WindowResized(iced::Size),
+    GlobalCursorMoved(Point),
+    WindowResized(Size),
     GlobalButtonReleased,
     EndDragBlock,
     EndBlockInteraction {
@@ -555,6 +652,8 @@ pub enum Message {
         new_title: String,
     },
     InsertSnippet(&'static str),
+    /// Insert a runtime-built snippet (for example an imported image path).
+    InsertDynamicSnippet(String),
     CompilationCompleted(std::result::Result<slide_core::model::SlideDeck, CompilerDiagnostic>),
     ZoomIn,
     ZoomOut,
@@ -700,6 +799,7 @@ pub enum Message {
     ModalAudioToggleAutoplay,
     ModalAudioToggleLoop,
     ModalAudioSetVolume(f32),
+    ModalAudioSetWidth(String),
     // Element step transition messages
     OpenElementTransitionModal {
         slide_idx: usize,
@@ -768,8 +868,8 @@ pub enum Message {
     // Multi-window & close confirmation management
     NewWindow(Option<PathBuf>),
     RequestCloseWindow,
-    ForceCloseWindow(Option<iced::window::Id>),
-    SaveAndCloseWindow(Option<iced::window::Id>),
+    ForceCloseWindow(Option<WindowId>),
+    SaveAndCloseWindow(Option<WindowId>),
     CancelCloseWindow,
 }
 
@@ -894,6 +994,7 @@ impl SlideEditorApp {
             compiler,
             compilation_status: status,
             active_modal: None,
+            color_picker: None,
             export_format: ExportFormat::Pdf,
             export_path: default_export_path,
             export_png_scale: 2.0,
@@ -932,7 +1033,7 @@ impl SlideEditorApp {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             recent_files: load_recent_editor_files(),
-            window_size: iced::Size::new(1280.0, 720.0),
+            window_size: Size::new(1280.0, 720.0),
             last_cursor_pos: None,
             window_id: None,
         };
@@ -953,7 +1054,7 @@ impl SlideEditorApp {
     #[must_use]
     pub fn with_window_id(
         mut self,
-        window_id: iced::window::Id,
+        window_id: WindowId,
     ) -> Self {
         self.window_id = Some(window_id);
         self
@@ -1192,13 +1293,10 @@ impl SlideEditorApp {
     /// Construct a task to scroll the sidebar to keep the active slide in view
     pub fn scroll_sidebar_to_active_slide(&self) -> Task<Message> {
         let target_y = self.get_sidebar_scroll_offset(self.active_slide);
-        iced::widget::operation::scroll_to(
-            iced::widget::Id::new("sidebar_scrollable"),
-            iced::widget::scrollable::AbsoluteOffset {
-                x: None,
-                y: Some(target_y),
-            },
-        )
+        Task::ScrollTo {
+            id: "sidebar_scrollable".to_string(),
+            y: target_y,
+        }
     }
 
     /// Jump to match location, synchronize active slide, and scroll left sidebar and right preview/editor
@@ -1309,13 +1407,10 @@ impl SlideEditorApp {
                 let scale = self.zoom_percent as f32 / 100.0;
                 let preview_target_y =
                     (24.0 + (self.active_slide as f32) * (461.25 * scale + 88.0)).max(0.0);
-                let preview_task = iced::widget::operation::scroll_to(
-                    iced::widget::Id::new("live_preview_scrollable"),
-                    iced::widget::scrollable::AbsoluteOffset {
-                        x: Some(0.0),
-                        y: Some(preview_target_y),
-                    },
-                );
+                let preview_task = Task::ScrollTo {
+                    id: "live_preview_scrollable".to_string(),
+                    y: preview_target_y,
+                };
                 Task::batch(vec![preview_task, sidebar_task])
             },
             | EditorMode::FocusMode => {
@@ -1420,9 +1515,7 @@ impl SlideEditorApp {
                     new_images.push(self.slide_images[idx].clone());
                 } else {
                     let handle = CompilerBridge::render_slide_to_image(&slide.svg_data, 1440.0)
-                        .unwrap_or_else(|| {
-                            iced::widget::image::Handle::from_rgba(1, 1, vec![255, 255, 255, 255])
-                        });
+                        .unwrap_or_else(|| ImageHandle::from_rgba(1, 1, vec![255, 255, 255, 255]));
                     new_images.push(handle);
                 }
             }
@@ -1548,6 +1641,91 @@ impl SlideEditorApp {
         )
     }
 
+    /// Update the hovered math formula from an explicit editor buffer and line.
+    pub fn update_hover_formula_from_text(
+        &mut self,
+        text: &str,
+        line: usize,
+    ) {
+        let formula = text
+            .lines()
+            .nth(line)
+            .and_then(crate::model::ast_engine::extract_math_formula_from_line);
+        if let Some(ref f) = formula
+            && !self.equation_images.contains_key(f)
+            && let Some(handle) = self
+                .compiler
+                .render_equation_to_image(f, self.theme.is_dark())
+        {
+            self.equation_images.insert(f.clone(), handle);
+        }
+        if self.active_hover_formula != formula {
+            self.active_hover_formula = formula;
+        }
+    }
+
+    /// Update the hovered math formula from the caret line of the focus or
+    /// source editor. Called whenever the GPUI editor moves its cursor.
+    pub fn update_hover_formula_at_line(
+        &mut self,
+        line: usize,
+        from_source: bool,
+    ) {
+        let text = if from_source {
+            self.source_content.text()
+        } else {
+            self.focus_slide_content.text()
+        };
+        self.update_hover_formula_from_text(&text, line);
+    }
+
+    /// Insert a runtime-built snippet at the active insertion point.
+    pub fn insert_snippet_text(
+        &mut self,
+        snippet: &str,
+    ) -> Task<Message> {
+        match self.mode {
+            | EditorMode::LivePreview => {
+                let offset = if let Some(ref range) = self.active_block_range {
+                    range.end
+                } else {
+                    self.engine
+                        .get_slide_content_insert_offset(self.active_slide)
+                };
+                self.commit_active_block();
+                self.engine.insert_block_after(offset, snippet);
+                self.doc.source_text = self.engine.source_text.clone();
+                self.doc.is_dirty = true;
+                self.doc.sync_chunks_from_source();
+                self.sync_editors_from_doc();
+                self.trigger_recompile_task()
+            },
+            | EditorMode::FocusMode => {
+                let mut chunk = self.focus_slide_content.text();
+                chunk.push('\n');
+                chunk.push_str(snippet);
+                self.doc.update_slide_chunk(self.active_slide, &chunk);
+                self.doc.is_dirty = true;
+                self.engine.source_text = self.doc.source_text.clone();
+                self.engine.reparse();
+                self.focus_slide_content = text_editor::Content::with_text(&chunk);
+                self.trigger_recompile_task()
+            },
+            | EditorMode::SourceMode => {
+                let mut full = self.source_content.text();
+                full.push('\n');
+                full.push_str(snippet);
+                self.doc.source_text = full.clone();
+                self.doc.is_dirty = true;
+                self.doc.sync_chunks_from_source();
+                self.engine.source_text = full.clone();
+                self.engine.reparse();
+                self.source_content = text_editor::Content::with_text(&full);
+                self.trigger_recompile_task()
+            },
+        }
+    }
+
     /// Synchronize editor contents when slide or source changes
     pub fn sync_editors_from_doc(&mut self) {
         let chunks = self.doc.get_slide_chunks();
@@ -1577,6 +1755,16 @@ impl SlideEditorApp {
                 | Message::UpdateSlideTitle { .. }
                 | Message::ToggleSlideViewMode(_)
                 | Message::InsertSnippet(_)
+                | Message::InsertDynamicSnippet(_)
+                | Message::ImportImage
+                | Message::OpenBackgroundModal
+                | Message::OpenElementBackgroundModal
+                | Message::ClearSlideBackground
+                | Message::BackgroundApply
+                | Message::BackgroundRemove
+                | Message::ClearSlideTextColor
+                | Message::SetDeckTheme(_)
+                | Message::SetDeckAspectRatio(_)
                 | Message::InsertBlockAfter { .. }
                 | Message::OpenTransitionModal(_)
                 | Message::OpenSlideContextMenu(_)
@@ -1593,6 +1781,18 @@ impl SlideEditorApp {
             }
         }
 
+        if let Some(t) = self.handle_theme_message(&message) {
+            return t;
+        }
+
+        if let Some(t) = self.handle_color_picker_message(&message) {
+            return t;
+        }
+
+        if let Some(t) = self.handle_background_message(&message) {
+            return t;
+        }
+
         if let Some(t) = self.handle_wysiwyg_layout_message(&message) {
             return t;
         }
@@ -1604,6 +1804,7 @@ impl SlideEditorApp {
                 self.commit_active_block();
                 let old_mode = self.mode;
                 self.mode = mode;
+                self.active_hover_formula = None;
                 self.sync_editors_from_doc();
                 if old_mode != mode {
                     task = self.trigger_recompile_task();
@@ -1635,13 +1836,10 @@ impl SlideEditorApp {
                     let scale = self.zoom_percent as f32 / 100.0;
                     let target_y =
                         (24.0 + (self.active_slide as f32) * (461.25 * scale + 88.0)).max(0.0);
-                    let preview_task = iced::widget::operation::scroll_to(
-                        iced::widget::Id::new("live_preview_scrollable"),
-                        iced::widget::scrollable::AbsoluteOffset {
-                            x: Some(0.0),
-                            y: Some(target_y),
-                        },
-                    );
+                    let preview_task = Task::ScrollTo {
+                        id: "live_preview_scrollable".to_string(),
+                        y: target_y,
+                    };
                     task = Task::batch(vec![preview_task, sidebar_task]);
                 } else if self.mode == EditorMode::SourceMode
                     && let Some(slide) = self.engine.slides.get(self.active_slide)
@@ -1651,19 +1849,17 @@ impl SlideEditorApp {
                         .lines()
                         .count()
                         .saturating_sub(1);
-                    self.source_content
-                        .move_to(iced::advanced::text::editor::Cursor {
-                            position: iced::advanced::text::editor::Position {
-                                line: target_line,
-                                column: 0,
-                            },
-                            selection: Some(iced::advanced::text::editor::Position {
-                                line: target_line,
-                                column: usize::MAX,
-                            }),
-                        });
-                    let focus_task =
-                        iced::widget::operation::focus(iced::widget::Id::new("source_mode_editor"));
+                    self.source_content.move_to(TextCursor {
+                        position: TextPosition {
+                            line: target_line,
+                            column: 0,
+                        },
+                        selection: Some(TextPosition {
+                            line: target_line,
+                            column: usize::MAX,
+                        }),
+                    });
+                    let focus_task = Task::Focus("source_mode_editor".to_string());
                     task = Task::batch(vec![focus_task, sidebar_task]);
                 } else {
                     task = Task::batch(vec![task, sidebar_task]);
@@ -1796,19 +1992,17 @@ impl SlideEditorApp {
                     let target_line = ((self.preview_hover_ratio * total_lines as f32).floor()
                         as usize)
                         .min(total_lines.saturating_sub(1));
-                    self.focus_slide_content
-                        .move_to(iced::advanced::text::editor::Cursor {
-                            position: iced::advanced::text::editor::Position {
-                                line: target_line,
-                                column: 0,
-                            },
-                            selection: Some(iced::advanced::text::editor::Position {
-                                line: target_line,
-                                column: usize::MAX,
-                            }),
-                        });
-                    task =
-                        iced::widget::operation::focus(iced::widget::Id::new("focus_mode_editor"));
+                    self.focus_slide_content.move_to(TextCursor {
+                        position: TextPosition {
+                            line: target_line,
+                            column: 0,
+                        },
+                        selection: Some(TextPosition {
+                            line: target_line,
+                            column: usize::MAX,
+                        }),
+                    });
+                    task = Task::Focus("focus_mode_editor".to_string());
                 }
             },
             | Message::JumpToBlockCode(raw) => {
@@ -1876,18 +2070,17 @@ impl SlideEditorApp {
                 let block_line_count = trimmed_raw.lines().count().max(1);
                 let end_line = target_line + block_line_count.saturating_sub(1);
 
-                self.focus_slide_content
-                    .move_to(iced::advanced::text::editor::Cursor {
-                        position: iced::advanced::text::editor::Position {
-                            line: target_line,
-                            column: 0,
-                        },
-                        selection: Some(iced::advanced::text::editor::Position {
-                            line: end_line,
-                            column: usize::MAX,
-                        }),
-                    });
-                task = iced::widget::operation::focus(iced::widget::Id::new("focus_mode_editor"));
+                self.focus_slide_content.move_to(TextCursor {
+                    position: TextPosition {
+                        line: target_line,
+                        column: 0,
+                    },
+                    selection: Some(TextPosition {
+                        line: end_line,
+                        column: usize::MAX,
+                    }),
+                });
+                task = Task::Focus("focus_mode_editor".to_string());
             },
             | Message::JumpToFocusBlock { slide_idx, block_idx } => {
                 if let Some(slide) = self.engine.slides.get(slide_idx)
@@ -1918,19 +2111,17 @@ impl SlideEditorApp {
                         .filter(|&b| b == b'\n')
                         .count();
 
-                    self.focus_slide_content
-                        .move_to(iced::advanced::text::editor::Cursor {
-                            position: iced::advanced::text::editor::Position {
-                                line: start_line,
-                                column: 0,
-                            },
-                            selection: Some(iced::advanced::text::editor::Position {
-                                line: end_line,
-                                column: usize::MAX,
-                            }),
-                        });
-                    task =
-                        iced::widget::operation::focus(iced::widget::Id::new("focus_mode_editor"));
+                    self.focus_slide_content.move_to(TextCursor {
+                        position: TextPosition {
+                            line: start_line,
+                            column: 0,
+                        },
+                        selection: Some(TextPosition {
+                            line: end_line,
+                            column: usize::MAX,
+                        }),
+                    });
+                    task = Task::Focus("focus_mode_editor".to_string());
                 }
             },
             | Message::JumpToLine(line) => {
@@ -1973,18 +2164,17 @@ impl SlideEditorApp {
                 }
 
                 let (start_line, end_line) = block_bounds.unwrap_or((target_line, target_line));
-                self.focus_slide_content
-                    .move_to(iced::advanced::text::editor::Cursor {
-                        position: iced::advanced::text::editor::Position {
-                            line: start_line,
-                            column: 0,
-                        },
-                        selection: Some(iced::advanced::text::editor::Position {
-                            line: end_line,
-                            column: usize::MAX,
-                        }),
-                    });
-                task = iced::widget::operation::focus(iced::widget::Id::new("focus_mode_editor"));
+                self.focus_slide_content.move_to(TextCursor {
+                    position: TextPosition {
+                        line: start_line,
+                        column: 0,
+                    },
+                    selection: Some(TextPosition {
+                        line: end_line,
+                        column: usize::MAX,
+                    }),
+                });
+                task = Task::Focus("focus_mode_editor".to_string());
             },
 
             // WYSIWYG In-Place Block Messages
@@ -2010,7 +2200,7 @@ impl SlideEditorApp {
                 self.active_block_id = Some(id);
                 self.active_block_range = Some(range);
                 self.active_block_content = text_editor::Content::with_text(&raw);
-                task = iced::widget::operation::focus(iced::widget::Id::new("active_block_editor"));
+                task = Task::Focus("active_block_editor".to_string());
             },
             | Message::DeactivateBlock => {
                 self.commit_active_block();
@@ -2031,9 +2221,7 @@ impl SlideEditorApp {
                                 self.active_block_range = Some(block.range());
                                 self.active_block_content =
                                     text_editor::Content::with_text(block.raw());
-                                task = iced::widget::operation::focus(iced::widget::Id::new(
-                                    "active_block_editor",
-                                ));
+                                task = Task::Focus("active_block_editor".to_string());
                                 break;
                             }
                         }
@@ -2973,510 +3161,75 @@ impl SlideEditorApp {
     }
 
     /// Global application subscription for events and drag gestures
-    pub fn subscription(&self) -> Subscription<Message> {
-        iced::event::listen_with(handle_global_drag_event)
+    pub fn subscription(&self) -> Subscription {
+        Subscription
     }
 
-    /// Render application UI
+    /// Lightweight element returned for headless layout smoke tests.
+    /// The interactive GPUI view lives in `ui::gpui_editor`.
     #[must_use]
-    pub fn view(&self) -> Element<'_, Message> {
-        let win_w = self.window_size.width;
-
-        let has_editable_source = self.doc.has_editable_source();
-
-        let toolbar = view_toolbar(
-            self.theme,
-            &self.doc.title,
-            self.doc.format,
-            self.doc.is_dirty,
-            self.mode,
-            self.sidebar_visible,
-            self.inspector_visible,
-            !self.undo_stack.is_empty(),
-            !self.redo_stack.is_empty(),
-            win_w,
-            has_editable_source,
-        );
-
-        let formatting_bar = view_formatting_bar(self.theme, self.active_slide, win_w);
-
-        let main_view: Element<'_, Message> = match self.mode {
-            | EditorMode::LivePreview => {
-                view_live_preview(CanvasViewProps {
-                    theme: self.theme,
-                    slides: &self.engine.slides,
-                    deck: self.doc.deck.as_ref(),
-                    slide_images: &self.slide_images,
-                    equation_images: &self.equation_images,
-                    code_images: &self.code_images,
-                    active_slide_idx: self.active_slide,
-                    active_block_id: self.active_block_id.as_deref(),
-                    active_block_content: if self.active_block_id.is_some() {
-                        Some(&self.active_block_content)
-                    } else {
-                        None
-                    },
-                    selected_block: self.selected_block,
-                    hovered_block: self.hovered_block,
-                    stage_view_mode: self.stage_view_mode,
-                    zoom_percent: self.zoom_percent,
-                    dragging_block: self.dragging_block.map(|(s, b, _, _)| (s, b)),
-                    raw_code_blocks: &self.raw_code_blocks,
-                    engine: &self.engine,
-                    window_width: win_w,
-                    is_editable: has_editable_source,
-                })
-            },
-            | EditorMode::FocusMode => {
-                view_focus_mode(
-                    self.theme,
-                    &self.doc,
-                    &self.slide_images,
-                    self.active_slide,
-                    &self.focus_slide_content,
-                    self.zoom_percent,
-                    &self.engine.slides,
-                    self.active_hover_formula.as_deref(),
-                    &self.equation_images,
-                )
-            },
-            | EditorMode::SourceMode => {
-                view_source_mode(
-                    self.theme,
-                    &self.source_content,
-                    self.doc.file_path.as_deref(),
-                    self.doc.source_text.lines().count(),
-                    self.active_hover_formula.as_deref(),
-                    &self.equation_images,
-                )
-            },
-        };
-
-        let show_inspector = self.inspector_visible
-            && self.mode == EditorMode::LivePreview
-            && has_editable_source
-            && win_w >= 960.0;
-        let center_content: Element<'_, Message> = {
-            let mut layout_row = row![].width(Length::Fill).height(Length::Fill);
-            if self.sidebar_visible {
-                let sidebar = view_sidebar(
-                    self.theme,
-                    &self.doc,
-                    &self.slide_titles,
-                    &self.engine.slides,
-                    &self.slide_images,
-                    self.active_slide,
-                    self.sidebar_view_mode,
-                    &self.sidebar_search_query,
-                    self.sidebar_card_size,
-                    win_w,
-                );
-                layout_row = layout_row.push(sidebar);
-            }
-            layout_row = layout_row.push(main_view);
-            if show_inspector {
-                layout_row = layout_row.push(view_inspector(
-                    self.theme,
-                    &self.engine,
-                    self.active_slide,
-                    self.selected_block,
-                ));
-            }
-            layout_row.into()
-        };
-
-        let center_content: Element<'_, Message> = if self.search_state.is_visible {
-            let search_bar = crate::ui::modals::view_search_replace_bar(
-                self.theme,
-                &self.search_state.search_query,
-                &self.search_state.replace_query,
-                self.search_state.is_regex,
-                self.search_state.case_sensitive,
-                self.search_state.whole_word,
-                self.search_state.status_message.as_deref(),
-            );
-            let search_overlay = container(search_bar)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_x(Alignment::End)
-                .align_y(Alignment::Start)
-                .padding(iced::Padding {
-                    top: 10.0,
-                    right: 16.0,
-                    bottom: 0.0,
-                    left: 0.0,
-                });
-            iced::widget::stack![center_content, search_overlay].into()
-        } else {
-            center_content
-        };
-
-        let words = self.cached_word_count;
-        let chars = self.cached_char_count;
-
-        let statusbar = view_statusbar(
-            self.theme,
-            self.active_slide,
-            self.engine.slides.len().max(1),
-            self.doc.format,
-            self.mode,
-            &self.compilation_status,
-            chars,
-            words,
-            self.zoom_percent,
-            self.speaking_wpm,
-            win_w,
-            self.doc.is_dirty,
-        );
-
-        let mut base_col = column![toolbar];
-        if has_editable_source {
-            base_col = base_col.push(formatting_bar);
-        }
-        base_col = base_col.push(center_content).push(statusbar);
-
-        let base_content = base_col.width(Length::Fill).height(Length::Fill);
-
-        let root_content: Element<'_, Message> = base_content.into();
-
-        // Check if any modal is active
-        if let Some(ref modal) = self.active_modal {
-            let modal_element: Element<'_, Message> = match modal {
-                | ActiveModal::Export => {
-                    view_export_modal(
-                        self.theme,
-                        self.export_format,
-                        &self.export_path,
-                        self.export_png_scale,
-                        self.export_page_selection,
-                        &self.export_custom_range,
-                        self.export_include_source,
-                        self.active_slide,
-                        self.engine.slides.len(),
-                        self.export_status.as_deref(),
-                        self.export_encrypt,
-                        self.export_auth_mode,
-                        &self.export_passphrase,
-                        self.export_mnemonic_words,
-                        &self.export_custom_mnemonic,
-                        &self.export_piv_pin,
-                    )
-                },
-                | ActiveModal::GeneratedMnemonic(mnemonic) => {
-                    view_generated_mnemonic_modal(self.theme, mnemonic)
-                },
-                | ActiveModal::Open => {
-                    view_open_modal(
-                        self.theme,
-                        &self.open_path,
-                        self.open_error.as_deref(),
-                        &self.recent_files,
-                    )
-                },
-                | ActiveModal::ErrorDetails(diag) => view_error_details_modal(self.theme, diag),
-                | ActiveModal::ComplexElement(modal) => {
-                    view_complex_element_modal(
-                        self.theme,
-                        modal,
-                        Some(&self.modal_col_editors),
-                        Some(&self.modal_box_editor),
-                        Some(&self.modal_title_slide_editor),
-                        Some(&self.modal_callout_editor),
-                    )
-                },
-                | ActiveModal::SlideTransition {
-                    slide_idx,
-                    current_transition,
-                    ..
-                } => {
-                    crate::ui::wysiwyg::transition_modal::view_slide_transition_modal(
-                        self.theme,
-                        *slide_idx,
-                        current_transition.as_deref(),
-                        self.engine.slides.len(),
-                    )
-                },
-                | ActiveModal::ElementTransition {
-                    slide_idx,
-                    block_idx,
-                    order,
-                    effect,
-                    is_existing,
-                } => {
-                    crate::ui::wysiwyg::transition_modal::view_element_transition_modal(
-                        self.theme,
-                        *slide_idx,
-                        *block_idx,
-                        *order,
-                        effect,
-                        *is_existing,
-                    )
-                },
-                | ActiveModal::MoveBlockToSlide {
-                    from_slide_idx,
-                    range,
-                    block_label,
-                    ..
-                } => {
-                    crate::ui::modals::view_move_block_modal(
-                        self.theme,
-                        *from_slide_idx,
-                        range.clone(),
-                        block_label,
-                        &self.slide_titles,
-                        self.doc.total_slides(),
-                    )
-                },
-                | ActiveModal::SlideContextMenu { slide_idx, position } => {
-                    crate::ui::modals::view_slide_context_menu_modal(
-                        self.theme,
-                        *slide_idx,
-                        self.doc.total_slides(),
-                        *position,
-                        self.window_size,
-                    )
-                },
-                | ActiveModal::BlockContextMenu {
-                    slide_idx,
-                    block_idx,
-                    range,
-                    block_label,
-                    block_id,
-                    position,
-                } => {
-                    crate::ui::modals::view_block_context_menu_modal(
-                        self.theme,
-                        *slide_idx,
-                        *block_idx,
-                        range.clone(),
-                        block_label,
-                        block_id,
-                        *position,
-                        self.window_size,
-                    )
-                },
-                | ActiveModal::FontSelector {
-                    search_query,
-                    current_font,
-                    is_inline,
-                    selected_text,
-                } => {
-                    crate::ui::modals::view_font_selector_modal(
-                        self.theme,
-                        search_query,
-                        current_font,
-                        *is_inline,
-                        selected_text.as_deref(),
-                    )
-                },
-                | ActiveModal::HeaderFooter {
-                    header_enabled,
-                    header_left,
-                    header_right,
-                    footer_enabled,
-                    footer_left,
-                    footer_right_mode,
-                    footer_right_custom,
-                } => {
-                    crate::ui::modals::view_header_footer_modal(
-                        self.theme,
-                        *header_enabled,
-                        header_left,
-                        header_right,
-                        *footer_enabled,
-                        footer_left,
-                        *footer_right_mode,
-                        footer_right_custom,
-                    )
-                },
-                | ActiveModal::TemplateLibrary => view_template_library_modal(self.theme),
-                | ActiveModal::PresentationHealth(issues, pacing) => {
-                    view_presentation_health_modal(self.theme, issues, pacing)
-                },
-                | ActiveModal::CommandPalette { query, selected_idx } => {
-                    crate::ui::modals::view_command_palette_modal(self.theme, query, *selected_idx)
-                },
-                | ActiveModal::RecoveryDraft { draft_content } => {
-                    crate::ui::modals::view_recovery_draft_modal(self.theme, draft_content)
-                },
-                | ActiveModal::Cheatsheet => crate::ui::modals::view_cheatsheet_modal(self.theme),
-                | ActiveModal::UnsavedChangesConfirm { target_window_id } => {
-                    view_unsaved_changes_modal(self.theme, &self.doc.title, *target_window_id)
-                },
-            };
-
-            // Overlay modal on top of base content
-            iced::widget::stack![root_content, modal_element].into()
-        } else {
-            // Keep stack at root level so opening/closing modals never discards child 0 scrollable state tree!
-            iced::widget::stack![root_content].into()
-        }
+    pub fn view(&self) -> gpui::Div {
+        gpui::div()
+            .size_full()
+            .child(gpui::div().child(self.doc.title.clone()))
     }
 }
 
 pub fn handle_global_drag_event(
-    event: iced::Event,
-    _status: iced::event::Status,
-    _window: iced::window::Id,
+    event: GlobalEvent,
+    _status: (),
+    _window: WindowId,
 ) -> Option<Message> {
     match event {
-        | iced::Event::Window(
-            iced::window::Event::Opened { size, .. } | iced::window::Event::Resized(size),
-        ) => Some(Message::WindowResized(size)),
-        | iced::Event::Window(iced::window::Event::FileDropped(path)) => {
-            Some(Message::ExecuteOpenFile(path))
+        | GlobalEvent::WindowOpened { size } | GlobalEvent::WindowResized(size) => {
+            Some(Message::WindowResized(size))
         },
-        | iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
-            Some(Message::GlobalCursorMoved(position))
-        },
-        | iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
-            Some(Message::GlobalButtonReleased)
-        },
-        | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-            key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
-            ..
-        }) => Some(Message::CloseModal),
-        | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-            key: iced::keyboard::Key::Character(ref c),
-            modifiers,
-            ..
-        }) if (c == "f" || c == "F") && (modifiers.control() || modifiers.command()) => {
-            Some(Message::OpenSearchModal)
-        },
-        | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-            key: iced::keyboard::Key::Character(ref c),
-            modifiers,
-            ..
-        }) if (c == "z" || c == "Z")
-            && (modifiers.control() || modifiers.command())
-            && !modifiers.shift() =>
-        {
-            Some(Message::Undo)
-        },
-        | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-            key: iced::keyboard::Key::Character(ref c),
-            modifiers,
-            ..
-        }) if (c == "y" || c == "Y") && (modifiers.control() || modifiers.command()) => {
-            Some(Message::Redo)
-        },
-        | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-            key: iced::keyboard::Key::Character(ref c),
-            modifiers,
-            ..
-        }) if (c == "z" || c == "Z")
-            && (modifiers.control() || modifiers.command())
-            && modifiers.shift() =>
-        {
-            Some(Message::Redo)
-        },
-        | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-            key: iced::keyboard::Key::Character(ref c),
-            modifiers,
-            ..
-        }) if (c == "s" || c == "S") && (modifiers.control() || modifiers.command()) => {
-            Some(Message::SaveDocument)
-        },
-        | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-            key: iced::keyboard::Key::Character(ref c),
-            modifiers,
-            ..
-        }) if (c == "d" || c == "D") && (modifiers.control() || modifiers.command()) => {
-            Some(Message::DuplicateActiveSlide)
-        },
-        | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-            key: iced::keyboard::Key::Character(ref c),
-            modifiers,
-            ..
-        }) if (c == "k" || c == "K" || c == "p" || c == "P")
-            && (modifiers.control() || modifiers.command()) =>
-        {
-            Some(Message::OpenCommandPalette)
-        },
-        | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-            key: iced::keyboard::Key::Character(ref c),
-            modifiers,
-            ..
-        }) if (c == "0") && (modifiers.control() || modifiers.command()) => {
-            Some(Message::ResetZoom)
-        },
-        | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-            key: iced::keyboard::Key::Character(ref c),
-            modifiers,
-            ..
-        }) if (c == "=" || c == "+") && (modifiers.control() || modifiers.command()) => {
-            Some(Message::ZoomIn)
-        },
-        | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-            key: iced::keyboard::Key::Character(ref c),
-            modifiers,
-            ..
-        }) if (c == "-") && (modifiers.control() || modifiers.command()) => Some(Message::ZoomOut),
-        | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-            key: iced::keyboard::Key::Character(ref c),
-            modifiers,
-            ..
-        }) if (c == "b" || c == "B") && (modifiers.control() || modifiers.command()) => {
-            Some(Message::ToggleSidebar)
-        },
-        | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-            key: iced::keyboard::Key::Character(ref c),
-            modifiers,
-            ..
-        }) if (c == "e" || c == "E") && (modifiers.control() || modifiers.command()) => {
-            Some(Message::OpenExportDialog)
-        },
-        | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-            key: iced::keyboard::Key::Character(ref c),
-            modifiers,
-            ..
-        }) if (c == "o" || c == "O") && (modifiers.control() || modifiers.command()) => {
-            Some(Message::OpenDocumentDialog)
-        },
-        | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-            key: iced::keyboard::Key::Character(ref c),
-            modifiers,
-            ..
-        }) if (c == "n" || c == "N") && (modifiers.control() || modifiers.command()) => {
-            if modifiers.shift() {
-                Some(Message::NewWindow(None))
-            } else {
-                Some(Message::NewDocument)
+        | GlobalEvent::FileDropped(path) => Some(Message::ExecuteOpenFile(path)),
+        | GlobalEvent::CursorMoved(position) => Some(Message::GlobalCursorMoved(position)),
+        | GlobalEvent::ButtonReleased => Some(Message::GlobalButtonReleased),
+        | GlobalEvent::KeyPressed { key, modifiers } => {
+            let char_key = match &key {
+                | Key::Character(c) => Some(c.to_ascii_lowercase()),
+                | _ => None,
+            };
+            let ctrl = modifiers.control();
+            let shift = modifiers.shift();
+            let alt = modifiers.alt();
+            match key {
+                | Key::Named(NamedKey::Escape) => Some(Message::CloseModal),
+                | Key::Named(NamedKey::F1) => Some(Message::OpenCheatsheetModal),
+                | Key::Named(NamedKey::F5) => Some(Message::PlayPresentation),
+                | Key::Named(NamedKey::ArrowUp) if alt => Some(Message::MoveActiveSlideUp),
+                | Key::Named(NamedKey::ArrowDown) if alt => Some(Message::MoveActiveSlideDown),
+                | _ => {
+                    let c = char_key.as_deref()?;
+                    if ctrl {
+                        match (c, shift) {
+                            | ("f", _) => Some(Message::OpenSearchModal),
+                            | ("z", false) => Some(Message::Undo),
+                            | ("y", _) | ("z", true) => Some(Message::Redo),
+                            | ("s", _) => Some(Message::SaveDocument),
+                            | ("d", _) => Some(Message::DuplicateActiveSlide),
+                            | ("k", _) | ("p", _) => Some(Message::OpenCommandPalette),
+                            | ("0", _) => Some(Message::ResetZoom),
+                            | ("=", _) | ("+", _) => Some(Message::ZoomIn),
+                            | ("-", _) => Some(Message::ZoomOut),
+                            | ("b", _) => Some(Message::ToggleSidebar),
+                            | ("e", _) => Some(Message::OpenExportDialog),
+                            | ("o", _) => Some(Message::OpenDocumentDialog),
+                            | ("n", true) => Some(Message::NewWindow(None)),
+                            | ("n", false) => Some(Message::NewDocument),
+                            | ("w", _) => Some(Message::RequestCloseWindow),
+                            | _ => None,
+                        }
+                    } else if alt && c == "h" {
+                        Some(Message::OpenPresentationHealthModal)
+                    } else {
+                        None
+                    }
+                },
             }
         },
-        | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-            key: iced::keyboard::Key::Character(ref c),
-            modifiers,
-            ..
-        }) if (c == "w" || c == "W") && (modifiers.control() || modifiers.command()) => {
-            Some(Message::RequestCloseWindow)
-        },
-        | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-            key: iced::keyboard::Key::Character(ref c),
-            modifiers,
-            ..
-        }) if (c == "h" || c == "H") && modifiers.alt() => {
-            Some(Message::OpenPresentationHealthModal)
-        },
-        | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-            key: iced::keyboard::Key::Named(iced::keyboard::key::Named::F1),
-            ..
-        }) => Some(Message::OpenCheatsheetModal),
-        | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-            key: iced::keyboard::Key::Named(iced::keyboard::key::Named::F5),
-            ..
-        }) => Some(Message::PlayPresentation),
-        | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-            key: iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowUp),
-            modifiers,
-            ..
-        }) if modifiers.alt() => Some(Message::MoveActiveSlideUp),
-        | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-            key: iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowDown),
-            modifiers,
-            ..
-        }) if modifiers.alt() => Some(Message::MoveActiveSlideDown),
-        | _ => None,
     }
 }
 

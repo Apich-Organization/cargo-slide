@@ -14,10 +14,10 @@ use crate::compiler_bridge::CompilerBridge;
 use crate::document::DocumentFormat;
 use crate::document::EditorDocument;
 use crate::model::TypstDocumentEngine;
+use crate::types::Task;
+use crate::ui::text as text_editor;
 use crate::ui::wysiwyg::ComplexElementModal;
 use crate::ui::wysiwyg::ComplexModalState;
-use iced::Task;
-use iced::widget::text_editor;
 use std::path::PathBuf;
 
 impl SlideEditorApp {
@@ -31,8 +31,7 @@ impl SlideEditorApp {
                 self.search_state.is_visible = true;
                 self.compute_search_matches();
                 let matches = self.get_search_matches();
-                let focus_task =
-                    iced::widget::operation::focus(iced::widget::Id::new("floating_search_input"));
+                let focus_task = Task::Focus("floating_search_input".to_string());
                 if !matches.is_empty() {
                     let idx = self.search_state.current_match_idx.min(matches.len() - 1);
                     let (s, e) = matches[idx];
@@ -419,6 +418,10 @@ impl SlideEditorApp {
                     task = self.trigger_recompile_task();
                 }
             },
+            | Message::InsertDynamicSnippet(snippet) => {
+                return self.insert_snippet_text(&snippet);
+            },
+            | Message::ImportImage => {},
             | Message::InsertSnippet(snippet) => {
                 match self.mode {
                     | EditorMode::LivePreview => {
@@ -1527,6 +1530,15 @@ impl SlideEditorApp {
                     *a_val = a;
                 }
             },
+            | Message::ModalAudioSetWidth(w) => {
+                if let Some(ActiveModal::ComplexElement(ref mut modal)) = self.active_modal
+                    && let ComplexModalState::Audio {
+                        width: ref mut w_val, ..
+                    } = modal.state
+                {
+                    *w_val = w;
+                }
+            },
             | Message::ModalAudioToggleAutoplay => {
                 if let Some(ActiveModal::ComplexElement(ref mut modal)) = self.active_modal
                     && let ComplexModalState::Audio {
@@ -2005,13 +2017,13 @@ impl SlideEditorApp {
                         target_window_id: self.window_id,
                     });
                 } else if let Some(wid) = self.window_id {
-                    task = iced::window::close(wid);
+                    task = Task::CloseWindow(wid);
                 }
             },
             | Message::ForceCloseWindow(target_id) => {
                 self.active_modal = None;
                 if let Some(wid) = target_id.or(self.window_id) {
-                    task = iced::window::close(wid);
+                    task = Task::CloseWindow(wid);
                 }
             },
             | Message::SaveAndCloseWindow(target_id) => {
@@ -2020,7 +2032,7 @@ impl SlideEditorApp {
                 let save_task = self.update(Message::SaveDocument);
                 if !self.doc.is_dirty {
                     if let Some(wid) = target_id.or(self.window_id) {
-                        task = Task::batch(vec![save_task, iced::window::close(wid)]);
+                        task = Task::batch(vec![save_task, Task::CloseWindow(wid)]);
                     } else {
                         task = save_task;
                     }

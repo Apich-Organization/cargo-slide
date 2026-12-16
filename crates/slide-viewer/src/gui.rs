@@ -1,41 +1,48 @@
-//! Sleek, modern Iced GUI Launcher for Slide Viewer.
-//! Provides a refined dashboard to discover, preview, configure, and launch presentations.
+//! GPUI launcher dashboard for Slide Viewer.
+//! Discover, preview, configure, and launch presentations with a polished
+//! dark/light interface built on GPUI v0.3 and gpui-component v1.0.
+
+#![allow(clippy::all, clippy::pedantic, clippy::nursery)]
 
 use crate::SlideFileEntry;
 use crate::installer::install_viewer_to_system;
 use crate::installer::pick_presentation_file;
 use crate::theme::ViewerTheme;
-use crate::theme::badge_container;
-use crate::theme::canvas_container;
-use crate::theme::card_container;
-use crate::theme::chip_button_style;
-use crate::theme::footer_container;
-use crate::theme::header_container;
-use crate::theme::modal_backdrop_style;
-use crate::theme::modal_dialog_style;
-use crate::theme::pick_list_style;
-use crate::theme::primary_button_style;
-use crate::theme::search_input_style;
-use crate::theme::secondary_button_style;
-use crate::theme::sidebar_container;
-use iced::Alignment;
-use iced::Background;
-use iced::Border;
-use iced::Color;
-use iced::Element;
-use iced::Length;
-use iced::Shadow;
-use iced::Task;
-use iced::widget::Space;
-use iced::widget::button;
-use iced::widget::checkbox;
-use iced::widget::column;
-use iced::widget::container;
-use iced::widget::pick_list;
-use iced::widget::row;
-use iced::widget::scrollable;
-use iced::widget::text;
-use iced::widget::text_input;
+use gpui::AnyElement;
+use gpui::App;
+use gpui::AppContext as _;
+use gpui::ClickEvent;
+use gpui::Context;
+use gpui::Div;
+use gpui::ElementId;
+use gpui::Entity;
+use gpui::FocusHandle;
+use gpui::Focusable as _;
+use gpui::InteractiveElement as _;
+use gpui::IntoElement;
+use gpui::KeyDownEvent;
+use gpui::MouseButton;
+use gpui::ParentElement as _;
+use gpui::Render;
+use gpui::SharedString;
+use gpui::StatefulInteractiveElement as _;
+use gpui::Styled;
+use gpui::Subscription;
+use gpui::Window;
+use gpui::div;
+use gpui::prelude::FluentBuilder as _;
+use gpui::px;
+use gpui::relative;
+use gpui_component::Icon;
+use gpui_component::Sizable as _;
+use gpui_component::TitleBar;
+use gpui_component::button::Button;
+use gpui_component::button::ButtonVariants as _;
+use gpui_component::checkbox::Checkbox;
+use gpui_component::input::Input;
+use gpui_component::input::InputEvent;
+use gpui_component::input::InputState;
+use gpui_kit_assets::IconName;
 use slide_player::hud::HudTheme;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -58,7 +65,7 @@ pub const AVAILABLE_ANIMATIONS: &[&str] = &[
     "cut",
 ];
 
-/// Presentation filter category
+/// Presentation filter category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PresentationFilter {
     #[default]
@@ -68,7 +75,7 @@ pub enum PresentationFilter {
     Favorites,
 }
 
-/// Presentation list sort order
+/// Presentation list sort order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PresentationSort {
     #[default]
@@ -77,50 +84,8 @@ pub enum PresentationSort {
     FileSize,
 }
 
-#[derive(Debug, Clone)]
-pub enum Message {
-    SearchChanged(String),
-    SelectPresentation(usize),
-    SelectNext,
-    SelectPrevious,
-    SelectFirst,
-    SelectLast,
-    PlaySelected,
-    PlaySelectedWithTheme(HudTheme),
-    PlayEntry(PathBuf),
-    PlayEntryWithTheme(PathBuf, HudTheme),
-    PlayDemo,
-    PlayDemoWithTheme(HudTheme),
-    OpenFilePicker,
-    OpenCustomOpenModal,
-    CloseCustomOpenModal,
-    CustomOpenPathChanged(String),
-    BrowseCustomOpenPath,
-    SetCustomOpenAnimation(String),
-    ToggleCustomOpenFullscreen(bool),
-    SetCustomOpenHudTheme(HudTheme),
-    ExecuteCustomOpenPresentation(HudTheme),
-    ExecuteCustomOpenInEditor,
-    OpenSelectedInEditor,
-    Refresh,
-    ToggleTheme,
-    ToggleHelpModal,
-    SetAnimation(String),
-    ToggleFullscreen(bool),
-    ToggleFullscreenShortcut,
-    SetHudTheme(HudTheme),
-    OpenInEditor(PathBuf),
-    CopyPath(PathBuf),
-    InstallToSystem,
-    DismissToast,
-    EscapePressed,
-    SetFilter(PresentationFilter),
-    SetSort(PresentationSort),
-    ToggleFavorite(PathBuf),
-    VerifyPackageIntegrity(PathBuf),
-}
-
-pub struct ViewerLauncherApp {
+/// Interactive GPUI launcher view.
+pub struct ViewerLauncherView {
     pub presentations: Vec<SlideFileEntry>,
     pub selected_index: Option<usize>,
     pub search_query: String,
@@ -133,13 +98,18 @@ pub struct ViewerLauncherApp {
     pub hud_theme: HudTheme,
     pub toast_message: Option<(String, Instant)>,
     pub current_dir: PathBuf,
-    // Custom open modal state
     pub is_custom_open_open: bool,
     pub custom_open_path: String,
     pub custom_open_animation: String,
     pub custom_open_fullscreen: bool,
     pub custom_open_hud_theme: HudTheme,
     pub is_help_modal_open: bool,
+    pub search_input: Entity<InputState>,
+    pub custom_path_input: Entity<InputState>,
+    pub focus_handle: FocusHandle,
+    pub pending_focus_custom: bool,
+    pub last_theme: ViewerTheme,
+    _subscriptions: Vec<Subscription>,
 }
 
 fn spawn_and_reap(cmd: &mut std::process::Command) -> std::io::Result<()> {
@@ -150,11 +120,20 @@ fn spawn_and_reap(cmd: &mut std::process::Command) -> std::io::Result<()> {
     Ok(())
 }
 
-impl ViewerLauncherApp {
+fn animation_index(current: &str) -> usize {
+    AVAILABLE_ANIMATIONS
+        .iter()
+        .position(|a| *a == current)
+        .unwrap_or(0)
+}
+
+impl ViewerLauncherView {
     pub fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
         default_animation: String,
         fullscreen: bool,
-    ) -> (Self, Task<Message>) {
+    ) -> Self {
         let presentations = crate::scan_local_presentations();
         let selected_index = if presentations.is_empty() {
             None
@@ -163,480 +142,77 @@ impl ViewerLauncherApp {
         };
         let current_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
 
-        (
-            Self {
-                presentations,
-                selected_index,
-                search_query: String::new(),
-                filter: PresentationFilter::All,
-                sort: PresentationSort::Name,
-                integrity_report: None,
-                theme: ViewerTheme::Dark,
-                selected_animation: default_animation.clone(),
-                is_fullscreen: fullscreen,
-                hud_theme: HudTheme::Dark,
-                toast_message: None,
-                current_dir,
-                is_custom_open_open: false,
-                custom_open_path: String::new(),
-                custom_open_animation: default_animation,
-                custom_open_fullscreen: fullscreen,
-                custom_open_hud_theme: HudTheme::Dark,
-                is_help_modal_open: false,
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search presentations by title, file, or path…")
+        });
+        let custom_path_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Path to .slide, .typ, project folder, or deck.json…")
+        });
+
+        let mut subscriptions = Vec::new();
+        subscriptions.push(
+            cx.subscribe(&search_input, |this, entity, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    let q = entity.read(cx).value().to_string();
+                    this.search_query = q;
+                    let count = this.filtered_presentations().len();
+                    this.selected_index = if count > 0 {
+                        Some(this.selected_index.unwrap_or(0).min(count - 1))
+                    } else {
+                        None
+                    };
+                    cx.notify();
+                }
+            }),
+        );
+        subscriptions.push(cx.subscribe(
+            &custom_path_input,
+            |this, entity, ev: &InputEvent, cx| {
+                match ev {
+                    | InputEvent::Change => {
+                        this.custom_open_path = entity.read(cx).value().to_string();
+                    },
+                    | InputEvent::PressEnter { .. } => {
+                        this.execute_custom_open(this.custom_open_hud_theme, cx);
+                    },
+                    | _ => {},
+                }
             },
-            Task::none(),
-        )
+        ));
+
+        let view = Self {
+            presentations,
+            selected_index,
+            search_query: String::new(),
+            filter: PresentationFilter::All,
+            sort: PresentationSort::Name,
+            integrity_report: None,
+            theme: ViewerTheme::Dark,
+            selected_animation: default_animation.clone(),
+            is_fullscreen: fullscreen,
+            hud_theme: HudTheme::Dark,
+            toast_message: None,
+            current_dir,
+            is_custom_open_open: false,
+            custom_open_path: String::new(),
+            custom_open_animation: default_animation,
+            custom_open_fullscreen: fullscreen,
+            custom_open_hud_theme: HudTheme::Dark,
+            is_help_modal_open: false,
+            search_input,
+            custom_path_input,
+            focus_handle: cx.focus_handle(),
+            pending_focus_custom: false,
+            last_theme: ViewerTheme::Dark,
+            _subscriptions: subscriptions,
+        };
+        cx.focus_self(window);
+        view
     }
 
     pub fn window_title(&self) -> &'static str {
         "Universal Presentation Launcher"
-    }
-
-    pub fn theme(&self) -> ViewerTheme {
-        self.theme
-    }
-
-    pub fn update(
-        &mut self,
-        message: Message,
-    ) -> Task<Message> {
-        match message {
-            | Message::SearchChanged(q) => {
-                self.search_query = q;
-                let count = self.filtered_presentations().len();
-                self.selected_index = if count > 0 {
-                    Some(self.selected_index.unwrap_or(0).min(count - 1))
-                } else {
-                    None
-                };
-                Task::none()
-            },
-            | Message::SelectPresentation(idx) => {
-                if self.selected_index == Some(idx)
-                    && let Some(entry) = self.filtered_presentations().get(idx)
-                {
-                    return self.launch_path_with_options(
-                        entry.path.clone(),
-                        self.hud_theme,
-                        &self.selected_animation.clone(),
-                        self.is_fullscreen,
-                    );
-                }
-                self.selected_index = Some(idx);
-                Task::none()
-            },
-            | Message::SelectNext => {
-                let total = self.filtered_presentations().len();
-                if total > 0 {
-                    let next = match self.selected_index {
-                        | Some(i) => (i + 1) % total,
-                        | None => 0,
-                    };
-                    self.selected_index = Some(next);
-                }
-                Task::none()
-            },
-            | Message::SelectPrevious => {
-                let total = self.filtered_presentations().len();
-                if total > 0 {
-                    let prev = match self.selected_index {
-                        | Some(0) | None => total.saturating_sub(1),
-                        | Some(i) => i - 1,
-                    };
-                    self.selected_index = Some(prev);
-                }
-                Task::none()
-            },
-            | Message::SelectFirst => {
-                let total = self.filtered_presentations().len();
-                if total > 0 {
-                    self.selected_index = Some(0);
-                }
-                Task::none()
-            },
-            | Message::SelectLast => {
-                let total = self.filtered_presentations().len();
-                if total > 0 {
-                    self.selected_index = Some(total.saturating_sub(1));
-                }
-                Task::none()
-            },
-            | Message::PlaySelected => {
-                if let Some(idx) = self.selected_index
-                    && let Some(entry) = self.filtered_presentations().get(idx)
-                {
-                    return self.launch_path_with_options(
-                        entry.path.clone(),
-                        self.hud_theme,
-                        &self.selected_animation.clone(),
-                        self.is_fullscreen,
-                    );
-                }
-                Task::none()
-            },
-            | Message::PlaySelectedWithTheme(hud) => {
-                if let Some(idx) = self.selected_index
-                    && let Some(entry) = self.filtered_presentations().get(idx)
-                {
-                    return self.launch_path_with_options(
-                        entry.path.clone(),
-                        hud,
-                        &self.selected_animation.clone(),
-                        self.is_fullscreen,
-                    );
-                }
-                Task::none()
-            },
-            | Message::PlayEntry(path) => {
-                let hud = self.hud_theme;
-                let anim = self.selected_animation.clone();
-                let fs = self.is_fullscreen;
-                self.launch_path_with_options(path, hud, &anim, fs)
-            },
-            | Message::PlayEntryWithTheme(path, hud) => {
-                let anim = self.selected_animation.clone();
-                let fs = self.is_fullscreen;
-                self.launch_path_with_options(path, hud, &anim, fs)
-            },
-            | Message::PlayDemo => self.launch_demo_with_theme(self.hud_theme),
-            | Message::PlayDemoWithTheme(hud) => self.launch_demo_with_theme(hud),
-            | Message::OpenFilePicker => {
-                if let Some(path) = pick_presentation_file() {
-                    let hud = self.hud_theme;
-                    let anim = self.selected_animation.clone();
-                    let fs = self.is_fullscreen;
-                    return self.launch_path_with_options(path, hud, &anim, fs);
-                }
-                Task::none()
-            },
-            | Message::OpenCustomOpenModal => {
-                self.is_custom_open_open = true;
-                if self.custom_open_path.is_empty()
-                    && let Some(idx) = self.selected_index
-                    && let Some(entry) = self.filtered_presentations().get(idx)
-                {
-                    self.custom_open_path = entry.path.to_string_lossy().to_string();
-                }
-                Task::none()
-            },
-            | Message::CloseCustomOpenModal => {
-                self.is_custom_open_open = false;
-                Task::none()
-            },
-            | Message::CustomOpenPathChanged(p) => {
-                self.custom_open_path = p;
-                Task::none()
-            },
-            | Message::BrowseCustomOpenPath => {
-                if let Some(path) = pick_presentation_file() {
-                    self.custom_open_path = path.to_string_lossy().to_string();
-                }
-                Task::none()
-            },
-            | Message::SetCustomOpenAnimation(anim) => {
-                self.custom_open_animation = anim;
-                Task::none()
-            },
-            | Message::ToggleCustomOpenFullscreen(val) => {
-                self.custom_open_fullscreen = val;
-                Task::none()
-            },
-            | Message::SetCustomOpenHudTheme(hud) => {
-                self.custom_open_hud_theme = hud;
-                Task::none()
-            },
-            | Message::ExecuteCustomOpenPresentation(hud) => {
-                let raw_path = PathBuf::from(self.custom_open_path.trim());
-                match slide_core::compiler::resolve_presentation_target(&raw_path) {
-                    | Ok(resolved) => {
-                        self.is_custom_open_open = false;
-                        let anim = self.custom_open_animation.clone();
-                        let fs = self.custom_open_fullscreen;
-                        self.launch_path_with_options(resolved, hud, &anim, fs)
-                    },
-                    | Err(e) => {
-                        self.show_toast(&format!("Cannot open path: {e}"));
-                        Task::none()
-                    },
-                }
-            },
-            | Message::ExecuteCustomOpenInEditor => {
-                let raw_path = PathBuf::from(self.custom_open_path.trim());
-                let target = if raw_path.is_dir() {
-                    slide_core::compiler::resolve_presentation_target(&raw_path)
-                        .unwrap_or_else(|_| raw_path.clone())
-                } else {
-                    raw_path
-                };
-                if target.exists() {
-                    self.is_custom_open_open = false;
-                    match launch_slide_editor(&target) {
-                        | Ok(()) => self.show_toast("Opened in Slide Editor"),
-                        | Err(e) => self.show_toast(&format!("Failed to open editor: {}", e)),
-                    }
-                } else {
-                    self.show_toast("Specified presentation path does not exist");
-                }
-                Task::none()
-            },
-            | Message::OpenSelectedInEditor => {
-                if let Some(idx) = self.selected_index
-                    && let Some(entry) = self.filtered_presentations().get(idx)
-                {
-                    match launch_slide_editor(&entry.path) {
-                        | Ok(()) => self.show_toast("Opened in Slide Editor"),
-                        | Err(e) => self.show_toast(&format!("Failed to open editor: {}", e)),
-                    }
-                }
-                Task::none()
-            },
-            | Message::Refresh => {
-                self.presentations = crate::scan_local_presentations();
-                if self.selected_index.is_some()
-                    && self.selected_index.unwrap() >= self.presentations.len()
-                {
-                    self.selected_index = if self.presentations.is_empty() {
-                        None
-                    } else {
-                        Some(0)
-                    };
-                }
-                self.show_toast("Refreshed local presentations");
-                Task::none()
-            },
-            | Message::ToggleTheme => {
-                self.theme = self.theme.toggle();
-                Task::none()
-            },
-            | Message::ToggleHelpModal => {
-                self.is_help_modal_open = !self.is_help_modal_open;
-                Task::none()
-            },
-            | Message::SetAnimation(anim) => {
-                self.selected_animation = anim;
-                Task::none()
-            },
-            | Message::ToggleFullscreen(val) => {
-                self.is_fullscreen = val;
-                Task::none()
-            },
-            | Message::ToggleFullscreenShortcut => {
-                self.is_fullscreen = !self.is_fullscreen;
-                Task::none()
-            },
-            | Message::SetHudTheme(hud) => {
-                self.hud_theme = hud;
-                Task::none()
-            },
-            | Message::OpenInEditor(path) => {
-                match launch_slide_editor(&path) {
-                    | Ok(()) => self.show_toast("Opened in Slide Editor"),
-                    | Err(e) => self.show_toast(&format!("Failed to open editor: {}", e)),
-                }
-                Task::none()
-            },
-            | Message::CopyPath(path) => {
-                let s = path.to_string_lossy().to_string();
-                self.show_toast(&format!("Path: {}", s));
-                Task::none()
-            },
-            | Message::InstallToSystem => {
-                match install_viewer_to_system() {
-                    | Ok(msg) => {
-                        self.show_toast(&format!("[OK] {}", msg));
-                        Task::none()
-                    },
-                    | Err(e) => {
-                        self.show_toast(&format!("[ERR] Failed to install: {}", e));
-                        Task::none()
-                    },
-                }
-            },
-            | Message::DismissToast => {
-                self.toast_message = None;
-                Task::none()
-            },
-            | Message::EscapePressed => {
-                if self.is_help_modal_open {
-                    self.is_help_modal_open = false;
-                } else if self.is_custom_open_open {
-                    self.is_custom_open_open = false;
-                } else {
-                    self.toast_message = None;
-                }
-                Task::none()
-            },
-            | Message::SetFilter(f) => {
-                self.filter = f;
-                self.selected_index = Some(0);
-                Task::none()
-            },
-            | Message::SetSort(s) => {
-                self.sort = s;
-                Task::none()
-            },
-            | Message::ToggleFavorite(path) => {
-                let is_fav = crate::toggle_favorite_file(&path);
-                for p in &mut self.presentations {
-                    if p.path == path {
-                        p.is_favorite = is_fav;
-                    }
-                }
-                if is_fav {
-                    self.show_toast("Added to Favorites");
-                } else {
-                    self.show_toast("Removed from Favorites");
-                }
-                Task::none()
-            },
-            | Message::VerifyPackageIntegrity(path) => {
-                match slide_core::package::verify_package_integrity(&path) {
-                    | Ok(report) => {
-                        let msg = format!(
-                            "[OK] Verified: {} slides, {} assets ({:.1} KB)",
-                            report.slide_count,
-                            report.asset_count,
-                            report.file_size as f64 / 1024.0
-                        );
-                        self.show_toast(&msg);
-                        self.integrity_report = Some((path, report));
-                    },
-                    | Err(e) => {
-                        self.show_toast(&format!("[ERR] Verification failed: {}", e));
-                    },
-                }
-                Task::none()
-            },
-        }
-    }
-
-    pub fn launch_path_with_options(
-        &mut self,
-        path: PathBuf,
-        hud_theme: HudTheme,
-        animation: &str,
-        fullscreen: bool,
-    ) -> Task<Message> {
-        let current_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("slide-viewer"));
-        let mut cmd = std::process::Command::new(current_exe);
-        cmd.arg(&path);
-        cmd.arg("--animation").arg(animation);
-        if fullscreen {
-            cmd.arg("--fullscreen");
-        }
-        if hud_theme.is_light() {
-            cmd.arg("--light");
-        }
-
-        match spawn_and_reap(&mut cmd) {
-            | Ok(()) => {
-                let theme_str = if hud_theme.is_light() {
-                    "Light"
-                } else {
-                    "Dark"
-                };
-                self.show_toast(&format!(
-                    "Launched in {} HUD: {}",
-                    theme_str,
-                    path.file_name().unwrap_or_default().to_string_lossy()
-                ));
-            },
-            | Err(e) => {
-                self.show_toast(&format!("Failed to launch presentation: {}", e));
-            },
-        }
-        Task::none()
-    }
-
-    pub fn launch_demo_with_theme(
-        &mut self,
-        hud_theme: HudTheme,
-    ) -> Task<Message> {
-        let current_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("slide-viewer"));
-        let mut cmd = std::process::Command::new(current_exe);
-        cmd.arg("--demo");
-        cmd.arg("--animation").arg(&self.selected_animation);
-        if self.is_fullscreen {
-            cmd.arg("--fullscreen");
-        }
-        if hud_theme.is_light() {
-            cmd.arg("--light");
-        }
-
-        match spawn_and_reap(&mut cmd) {
-            | Ok(()) => {
-                let theme_str = if hud_theme.is_light() {
-                    "Light"
-                } else {
-                    "Dark"
-                };
-                self.show_toast(&format!("Launched Geek Demo showcase ({} HUD)", theme_str));
-            },
-            | Err(e) => {
-                self.show_toast(&format!("Failed to launch demo: {}", e));
-            },
-        }
-        Task::none()
-    }
-
-    pub fn subscription(&self) -> iced::Subscription<Message> {
-        iced::event::listen_with(|event, status, _id| {
-            if status == iced::event::Status::Captured {
-                return None;
-            }
-            if let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, .. }) = event {
-                match key.as_ref() {
-                    | iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter)
-                    | iced::keyboard::Key::Named(iced::keyboard::key::Named::Space) => {
-                        Some(Message::PlaySelected)
-                    },
-                    | iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowDown) => {
-                        Some(Message::SelectNext)
-                    },
-                    | iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowUp) => {
-                        Some(Message::SelectPrevious)
-                    },
-                    | iced::keyboard::Key::Named(iced::keyboard::key::Named::Home) => {
-                        Some(Message::SelectFirst)
-                    },
-                    | iced::keyboard::Key::Named(iced::keyboard::key::Named::End) => {
-                        Some(Message::SelectLast)
-                    },
-                    | iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape) => {
-                        Some(Message::EscapePressed)
-                    },
-                    | iced::keyboard::Key::Named(iced::keyboard::key::Named::F5)
-                    | iced::keyboard::Key::Character("r")
-                    | iced::keyboard::Key::Character("R") => Some(Message::Refresh),
-                    | iced::keyboard::Key::Character("o") | iced::keyboard::Key::Character("O") => {
-                        Some(Message::OpenCustomOpenModal)
-                    },
-                    | iced::keyboard::Key::Character("d") | iced::keyboard::Key::Character("D") => {
-                        Some(Message::PlayDemo)
-                    },
-                    | iced::keyboard::Key::Character("e") | iced::keyboard::Key::Character("E") => {
-                        Some(Message::OpenSelectedInEditor)
-                    },
-                    | iced::keyboard::Key::Character("i") | iced::keyboard::Key::Character("I") => {
-                        Some(Message::InstallToSystem)
-                    },
-                    | iced::keyboard::Key::Character("l") | iced::keyboard::Key::Character("L") => {
-                        Some(Message::ToggleTheme)
-                    },
-                    | iced::keyboard::Key::Character("h")
-                    | iced::keyboard::Key::Character("H")
-                    | iced::keyboard::Key::Character("?") => Some(Message::ToggleHelpModal),
-                    | iced::keyboard::Key::Named(iced::keyboard::key::Named::F11)
-                    | iced::keyboard::Key::Character("f")
-                    | iced::keyboard::Key::Character("F") => {
-                        Some(Message::ToggleFullscreenShortcut)
-                    },
-                    | _ => None,
-                }
-            } else {
-                None
-            }
-        })
     }
 
     fn show_toast(
@@ -699,890 +275,1889 @@ impl ViewerLauncherApp {
         list
     }
 
-    pub fn view(&self) -> Element<'_, Message> {
-        let theme = self.theme;
-
-        // 1. Header Bar
-        let brand_title = text("CARGO SLIDE").size(17).color(theme.accent());
-
-        let brand_sub = text("Universal Presentation Viewer")
-            .size(13)
-            .color(theme.text_secondary());
-
-        let brand_badge = container(
-            text(concat!("v", env!("CARGO_PKG_VERSION")))
-                .size(11)
-                .color(theme.accent()),
-        )
-        .padding([2, 8])
-        .style(move |_| {
-            badge_container(
-                if theme.is_dark() {
-                    Color::from_rgba(0.22, 0.74, 0.97, 0.15)
-                } else {
-                    Color::from_rgba(0.01, 0.52, 0.78, 0.12)
-                },
-                theme.border_active(),
-            )
-        });
-
-        let header_left = row![brand_title, brand_sub, brand_badge]
-            .spacing(12)
-            .align_y(Alignment::Center);
-
-        let btn_open = button(text("OPEN FILE...").size(12))
-            .style(move |_theme, _status| secondary_button_style(theme))
-            .padding([6, 14])
-            .on_press(Message::OpenFilePicker);
-
-        let btn_custom = button(text("CUSTOM OPEN...").size(12))
-            .style(move |_theme, _status| secondary_button_style(theme))
-            .padding([6, 14])
-            .on_press(Message::OpenCustomOpenModal);
-
-        let btn_demo = button(text("RUN DEMO").size(12))
-            .style(move |_theme, _status| primary_button_style(theme))
-            .padding([6, 14])
-            .on_press(Message::PlayDemo);
-
-        let btn_refresh = button(text("REFRESH").size(12))
-            .style(move |_theme, _status| secondary_button_style(theme))
-            .padding([6, 12])
-            .on_press(Message::Refresh);
-
-        let theme_label = if theme.is_dark() {
-            "LIGHT"
-        } else {
-            "DARK"
-        };
-        let btn_theme = button(text(theme_label).size(12))
-            .style(move |_theme, _status| secondary_button_style(theme))
-            .padding([6, 12])
-            .on_press(Message::ToggleTheme);
-
-        let header_right = row![btn_open, btn_custom, btn_demo, btn_refresh, btn_theme]
-            .spacing(10)
-            .align_y(Alignment::Center);
-
-        let header_bar = container(
-            row![header_left, Space::new().width(Length::Fill), header_right]
-                .padding([14, 24])
-                .align_y(Alignment::Center),
-        )
-        .style(move |_| header_container(theme))
-        .width(Length::Fill);
-
-        // 2. Main Content Split View
-        let filtered = self.filtered_presentations();
-
-        // Left Panel: Presentation List
-        let search_box = text_input("Search local presentations...", &self.search_query)
-            .on_input(Message::SearchChanged)
-            .padding([10, 14])
-            .size(13)
-            .style(move |_theme, _status| search_input_style(theme));
-
-        let mut cards_col = column![].spacing(12);
-
-        if filtered.is_empty() {
-            let empty_card = container(
-                column![
-                    text("No presentations found in current directory").size(15).color(theme.text_secondary()),
-                    Space::new().height(6),
-                    text("Use 'CUSTOM OPEN...' or 'OPEN FILE...' to select any presentation file, or run the demo.")
-                        .size(12)
-                        .color(theme.text_secondary()),
-                    Space::new().height(14),
-                    row![
-                        button(text("CUSTOM OPEN...").size(12))
-                            .style(move |_theme, _status| primary_button_style(theme))
-                            .padding([8, 16])
-                            .on_press(Message::OpenCustomOpenModal),
-                        button(text("OPEN FILE...").size(12))
-                            .style(move |_theme, _status| secondary_button_style(theme))
-                            .padding([8, 16])
-                            .on_press(Message::OpenFilePicker),
-                        button(text("RUN SHOWCASE DEMO").size(12))
-                            .style(move |_theme, _status| secondary_button_style(theme))
-                            .padding([8, 16])
-                            .on_press(Message::PlayDemo),
-                    ]
-                    .spacing(10)
-                ]
-                .align_x(Alignment::Center),
-            )
-            .padding(32)
-            .width(Length::Fill)
-            .style(move |_| card_container(theme, false));
-
-            cards_col = cards_col.push(empty_card);
-        } else {
-            for (idx, entry) in filtered.iter().enumerate() {
-                let is_selected = self.selected_index == Some(idx);
-                let entry_path = entry.path.clone();
-
-                let type_badge = if entry.is_slide_pkg {
-                    container(text(".SLIDE PACKAGE").size(10).color(theme.accent()))
-                        .padding([2, 8])
-                        .style(move |_| {
-                            badge_container(
-                                if theme.is_dark() {
-                                    Color::from_rgba(0.22, 0.74, 0.97, 0.15)
-                                } else {
-                                    Color::from_rgba(0.01, 0.52, 0.78, 0.12)
-                                },
-                                theme.border_active(),
-                            )
-                        })
-                } else {
-                    container(text(".TYP SOURCE").size(10).color(theme.accent_purple()))
-                        .padding([2, 8])
-                        .style(move |_| {
-                            badge_container(
-                                if theme.is_dark() {
-                                    Color::from_rgba(0.65, 0.48, 0.98, 0.15)
-                                } else {
-                                    Color::from_rgba(0.48, 0.22, 0.93, 0.12)
-                                },
-                                if theme.is_dark() {
-                                    Color::from_rgb(0.655, 0.482, 0.980)
-                                } else {
-                                    Color::from_rgb(0.486, 0.227, 0.929)
-                                },
-                            )
-                        })
-                };
-
-                let slides_badge = container(
-                    text(format!("{} SLIDES", entry.slides_count))
-                        .size(11)
-                        .color(theme.text_secondary()),
-                )
-                .padding([2, 8])
-                .style(move |_| badge_container(theme.bg_subtle(), theme.border_color()));
-
-                let size_badge =
-                    container(text(&entry.size_str).size(11).color(theme.text_secondary()))
-                        .padding([2, 8])
-                        .style(move |_| badge_container(theme.bg_subtle(), theme.border_color()));
-
-                let mut meta_badges = row![slides_badge, size_badge].spacing(6);
-
-                if let Some(ref ratio) = entry.aspect_ratio {
-                    let ratio_badge = container(text(ratio).size(11).color(theme.text_secondary()))
-                        .padding([2, 8])
-                        .style(move |_| badge_container(theme.bg_subtle(), theme.border_color()));
-                    meta_badges = meta_badges.push(ratio_badge);
-                }
-
-                if entry.has_notes {
-                    let notes_badge = container(text("NOTES").size(10).color(theme.accent()))
-                        .padding([2, 8])
-                        .style(move |_| badge_container(theme.bg_subtle(), theme.border_color()));
-                    meta_badges = meta_badges.push(notes_badge);
-                }
-
-                let play_dark_btn = button(text("▶ DARK").size(10))
-                    .style(move |_theme, _status| primary_button_style(theme))
-                    .padding([4, 8])
-                    .on_press(Message::PlayEntryWithTheme(
-                        entry_path.clone(),
-                        HudTheme::Dark,
-                    ));
-
-                let play_light_btn = button(text("▶ LIGHT").size(10))
-                    .style(move |_theme, _status| secondary_button_style(theme))
-                    .padding([4, 8])
-                    .on_press(Message::PlayEntryWithTheme(
-                        entry_path.clone(),
-                        HudTheme::Light,
-                    ));
-
-                let edit_btn = button(text("EDIT").size(10))
-                    .style(move |_theme, _status| secondary_button_style(theme))
-                    .padding([4, 8])
-                    .on_press(Message::OpenInEditor(entry_path.clone()));
-
-                let fav_icon = if entry.is_favorite {
-                    "[FAV]"
-                } else {
-                    "[ + ]"
-                };
-                let fav_color = if entry.is_favorite {
-                    Color::from_rgb(0.96, 0.72, 0.15)
-                } else {
-                    theme.text_secondary()
-                };
-                let fav_btn = button(text(fav_icon).size(16).color(fav_color))
-                    .style(move |_t, _s| {
-                        button::Style {
-                            background: Some(Background::Color(Color::TRANSPARENT)),
-                            text_color: fav_color,
-                            border: Border::default(),
-                            shadow: Shadow::default(),
-                            snap: true,
-                        }
-                    })
-                    .padding([0, 4])
-                    .on_press(Message::ToggleFavorite(entry_path.clone()));
-
-                let select_header_btn = button(
-                    row![
-                        text(&entry.title).size(15).color(theme.text_primary()),
-                        Space::new().width(Length::Fill),
-                        type_badge,
-                    ]
-                    .align_y(Alignment::Center),
-                )
-                .style(move |_t, _s| {
-                    button::Style {
-                        background: Some(Background::Color(Color::TRANSPARENT)),
-                        text_color: theme.text_primary(),
-                        border: Border::default(),
-                        shadow: Shadow::default(),
-                        snap: true,
-                    }
-                })
-                .width(Length::Fill)
-                .padding(0)
-                .on_press(Message::SelectPresentation(idx));
-
-                let card_header = row![fav_btn, select_header_btn].align_y(Alignment::Center);
-
-                let card_content = column![
-                    card_header,
-                    Space::new().height(4),
-                    text(entry.path.to_string_lossy().to_string())
-                        .size(11)
-                        .color(theme.text_secondary()),
-                    Space::new().height(10),
-                    row![
-                        meta_badges,
-                        Space::new().width(Length::Fill),
-                        play_dark_btn,
-                        play_light_btn,
-                        edit_btn
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                ];
-
-                let card_box = container(card_content)
-                    .padding(16)
-                    .width(Length::Fill)
-                    .style(move |_| card_container(theme, is_selected));
-
-                cards_col = cards_col.push(card_box);
-            }
+    pub fn launch_path_with_options(
+        &mut self,
+        path: PathBuf,
+        hud_theme: HudTheme,
+        animation: &str,
+        fullscreen: bool,
+    ) {
+        let current_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("slide-viewer"));
+        let mut cmd = std::process::Command::new(current_exe);
+        cmd.arg(&path);
+        cmd.arg("--animation").arg(animation);
+        if fullscreen {
+            cmd.arg("--fullscreen");
         }
-
-        // Filter and sort toolbar
-        let filter_all_btn = button(text("All").size(11))
-            .style(move |_t, _s| chip_button_style(theme, self.filter == PresentationFilter::All))
-            .padding([3, 8])
-            .on_press(Message::SetFilter(PresentationFilter::All));
-
-        let filter_pkg_btn = button(text("Packages").size(11))
-            .style(move |_t, _s| {
-                chip_button_style(theme, self.filter == PresentationFilter::Packages)
-            })
-            .padding([3, 8])
-            .on_press(Message::SetFilter(PresentationFilter::Packages));
-
-        let filter_typ_btn = button(text("Typst").size(11))
-            .style(move |_t, _s| chip_button_style(theme, self.filter == PresentationFilter::Typst))
-            .padding([3, 8])
-            .on_press(Message::SetFilter(PresentationFilter::Typst));
-
-        let filter_fav_btn = button(text("Favorites").size(11))
-            .style(move |_t, _s| {
-                chip_button_style(theme, self.filter == PresentationFilter::Favorites)
-            })
-            .padding([3, 8])
-            .on_press(Message::SetFilter(PresentationFilter::Favorites));
-
-        let sort_label = text("Sort:").size(11).color(theme.text_secondary());
-        let sort_name_btn = button(text("Name").size(10))
-            .style(move |_t, _s| chip_button_style(theme, self.sort == PresentationSort::Name))
-            .padding([2, 6])
-            .on_press(Message::SetSort(PresentationSort::Name));
-        let sort_count_btn = button(text("Slides").size(10))
-            .style(move |_t, _s| {
-                chip_button_style(theme, self.sort == PresentationSort::SlideCount)
-            })
-            .padding([2, 6])
-            .on_press(Message::SetSort(PresentationSort::SlideCount));
-        let sort_size_btn = button(text("Size").size(10))
-            .style(move |_t, _s| chip_button_style(theme, self.sort == PresentationSort::FileSize))
-            .padding([2, 6])
-            .on_press(Message::SetSort(PresentationSort::FileSize));
-
-        let filter_sort_bar = row![
-            filter_all_btn,
-            filter_pkg_btn,
-            filter_typ_btn,
-            filter_fav_btn,
-            Space::new().width(Length::Fill),
-            sort_label,
-            sort_name_btn,
-            sort_count_btn,
-            sort_size_btn,
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
-
-        let left_panel = column![
-            row![
-                text("PRESENTATION LIBRARY")
-                    .size(13)
-                    .color(theme.text_secondary()),
-                Space::new().width(Length::Fill),
-                text(format!("{} items", filtered.len()))
-                    .size(12)
-                    .color(theme.text_secondary()),
-            ]
-            .align_y(Alignment::Center),
-            search_box,
-            filter_sort_bar,
-            scrollable(cards_col).height(Length::Fill),
-        ]
-        .spacing(12)
-        .width(Length::FillPortion(3));
-
-        // Right Panel: Details & Playback Controls
-        let selected_entry = self
-            .selected_index
-            .and_then(|idx| filtered.get(idx).copied());
-
-        let right_panel_content: Element<'_, Message> = if let Some(entry) = selected_entry {
-            let details_title = text(&entry.title).size(17).color(theme.text_primary());
-
-            let details_path = text(entry.path.to_string_lossy().to_string())
-                .size(11)
-                .color(theme.text_secondary());
-
-            let stats_row = row![
-                column![
-                    text("SLIDES").size(10).color(theme.text_secondary()),
-                    text(format!("{}", entry.slides_count))
-                        .size(14)
-                        .color(theme.accent()),
-                ],
-                Space::new().width(24),
-                column![
-                    text("PACKAGE SIZE").size(10).color(theme.text_secondary()),
-                    text(&entry.size_str).size(14).color(theme.text_primary()),
-                ],
-                Space::new().width(24),
-                column![
-                    text("FORMAT").size(10).color(theme.text_secondary()),
-                    text(if entry.is_slide_pkg {
-                        ".slide"
-                    } else {
-                        ".typ"
-                    })
-                    .size(14)
-                    .color(theme.text_primary()),
-                ],
-            ];
-
-            let mut extra_metadata_col = column![].spacing(6);
-
-            if let Some(ref auth) = entry.author {
-                extra_metadata_col = extra_metadata_col.push(row![
-                    text("Author:").size(11).color(theme.text_secondary()),
-                    Space::new().width(8),
-                    text(auth).size(12).color(theme.text_primary()),
-                ]);
-            }
-
-            let notes_status_text = if entry.has_notes {
-                "[OK] Includes presenter notes"
-            } else {
-                "No speaker notes"
-            };
-            extra_metadata_col = extra_metadata_col.push(row![
-                text("Speaker Notes:")
-                    .size(11)
-                    .color(theme.text_secondary()),
-                Space::new().width(8),
-                text(notes_status_text).size(12).color(if entry.has_notes {
-                    theme.accent()
-                } else {
-                    theme.text_secondary()
-                }),
-            ]);
-
-            if let Some(ref ratio) = entry.aspect_ratio {
-                extra_metadata_col = extra_metadata_col.push(row![
-                    text("Aspect Ratio:").size(11).color(theme.text_secondary()),
-                    Space::new().width(8),
-                    text(ratio).size(12).color(theme.text_primary()),
-                ]);
-            }
-
-            if entry.is_slide_pkg {
-                let verify_btn = button(text("VERIFY PACKAGE INTEGRITY").size(11))
-                    .style(move |_theme, _status| secondary_button_style(theme))
-                    .padding([5, 12])
-                    .on_press(Message::VerifyPackageIntegrity(entry.path.clone()));
-
-                let report_view = if let Some((ref r_path, ref rep)) = self.integrity_report {
-                    if r_path == &entry.path {
-                        container(
-                            column![
-                                text("[OK] Package Integrity Verified")
-                                    .size(12)
-                                    .color(theme.accent()),
-                                text(format!(
-                                    "• Slide Count: {} slides (verified)",
-                                    rep.slide_count
-                                ))
-                                .size(11)
-                                .color(theme.text_secondary()),
-                                text(format!("• Assets: {} files embedded", rep.asset_count))
-                                    .size(11)
-                                    .color(theme.text_secondary()),
-                                text("• Archive Format: Valid LZMA2 TAR")
-                                    .size(11)
-                                    .color(theme.text_secondary()),
-                            ]
-                            .spacing(3),
-                        )
-                        .padding(8)
-                        .style(move |_| {
-                            container::Style {
-                                background: Some(Background::Color(theme.bg_subtle())),
-                                border: Border {
-                                    color: theme.border_active(),
-                                    width: 1.0,
-                                    radius: iced::border::Radius::from(4.0),
-                                },
-                                ..container::Style::default()
-                            }
-                        })
-                    } else {
-                        container(column![verify_btn])
-                    }
-                } else {
-                    container(column![verify_btn])
-                };
-
-                extra_metadata_col = extra_metadata_col.push(report_view);
-            }
-
-            let section_label = text("PLAYBACK & EDITOR CONTROLS")
-                .size(11)
-                .color(theme.text_secondary());
-
-            let anim_picker = row![
-                text("Animation:").size(12).color(theme.text_secondary()),
-                Space::new().width(Length::Fill),
-                pick_list(
-                    AVAILABLE_ANIMATIONS,
-                    Some(self.selected_animation.as_str()),
-                    |s: &str| Message::SetAnimation(s.to_string())
-                )
-                .style(move |_theme, _status| pick_list_style(theme))
-                .padding([6, 12])
-                .text_size(12)
-            ]
-            .align_y(Alignment::Center);
-
-            let hud_theme_selector = row![
-                text("Default HUD Theme:")
-                    .size(12)
-                    .color(theme.text_secondary()),
-                Space::new().width(Length::Fill),
-                button(text("DARK").size(11))
-                    .style(move |_theme, _status| {
-                        chip_button_style(theme, self.hud_theme == HudTheme::Dark)
-                    })
-                    .padding([4, 10])
-                    .on_press(Message::SetHudTheme(HudTheme::Dark)),
-                button(text("LIGHT").size(11))
-                    .style(move |_theme, _status| {
-                        chip_button_style(theme, self.hud_theme == HudTheme::Light)
-                    })
-                    .padding([4, 10])
-                    .on_press(Message::SetHudTheme(HudTheme::Light)),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center);
-
-            let fullscreen_cb = row![
-                checkbox(self.is_fullscreen)
-                    .on_toggle(Message::ToggleFullscreen)
-                    .size(16),
-                text("Start directly in Fullscreen")
-                    .size(12)
-                    .color(theme.text_secondary()),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center);
-
-            let start_dark_btn = button(text("▶ START IN DARK HUD").size(13))
-                .style(move |_theme, _status| primary_button_style(theme))
-                .padding([11, 20])
-                .width(Length::Fill)
-                .on_press(Message::PlaySelectedWithTheme(HudTheme::Dark));
-
-            let start_light_btn = button(text("▶ START IN LIGHT HUD").size(13))
-                .style(move |_theme, _status| secondary_button_style(theme))
-                .padding([11, 20])
-                .width(Length::Fill)
-                .on_press(Message::PlaySelectedWithTheme(HudTheme::Light));
-
-            let editor_btn = button(text("OPEN IN SLIDE EDITOR").size(13))
-                .style(move |_theme, _status| secondary_button_style(theme))
-                .padding([9, 16])
-                .width(Length::Fill)
-                .on_press(Message::OpenInEditor(entry.path.clone()));
-
-            let copy_btn = button(text("COPY PATH").size(11))
-                .style(move |_theme, _status| secondary_button_style(theme))
-                .padding([6, 12])
-                .on_press(Message::CopyPath(entry.path.clone()));
-
-            let install_btn = button(text("INSTALL FILE ASSOCIATIONS").size(11))
-                .style(move |_theme, _status| secondary_button_style(theme))
-                .padding([6, 12])
-                .on_press(Message::InstallToSystem);
-
-            let secondary_actions = row![copy_btn, Space::new().width(Length::Fill), install_btn]
-                .align_y(Alignment::Center);
-
-            column![
-                details_title,
-                details_path,
-                Space::new().height(8),
-                stats_row,
-                Space::new().height(8),
-                extra_metadata_col,
-                Space::new().height(12),
-                section_label,
-                anim_picker,
-                hud_theme_selector,
-                fullscreen_cb,
-                Space::new().height(16),
-                start_dark_btn,
-                start_light_btn,
-                editor_btn,
-                Space::new().height(10),
-                secondary_actions,
-            ]
-            .spacing(10)
-            .into()
-        } else {
-            column![
-                text("SELECT A PRESENTATION")
-                    .size(14)
-                    .color(theme.text_secondary()),
-                Space::new().height(8),
-                text("Choose a presentation from the list on the left to view details and launch.")
-                    .size(12)
-                    .color(theme.text_secondary()),
-                Space::new().height(24),
-                row![
-                    button(text("CUSTOM OPEN...").size(12))
-                        .style(move |_theme, _status| primary_button_style(theme))
-                        .padding([8, 16])
-                        .on_press(Message::OpenCustomOpenModal),
-                    button(text("OPEN FILE...").size(12))
-                        .style(move |_theme, _status| secondary_button_style(theme))
-                        .padding([8, 16])
-                        .on_press(Message::OpenFilePicker),
-                ]
-                .spacing(10),
-            ]
-            .into()
-        };
-
-        let right_sidebar = container(right_panel_content)
-            .padding(24)
-            .width(Length::FillPortion(2))
-            .style(move |_| sidebar_container(theme));
-
-        let main_content = row![left_panel, right_sidebar]
-            .spacing(24)
-            .padding([20, 24])
-            .height(Length::Fill);
-
-        // 3. Toast Message (if active)
-        let toast_view: Element<'_, Message> = if let Some((ref msg, ref t)) = self.toast_message {
-            if t.elapsed().as_secs() < 4 {
-                container(
-                    row![
-                        text(msg)
-                            .size(12)
-                            .color(theme.accent())
-                            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-                        Space::new().width(12),
-                        button(text("X").size(11))
-                            .style(move |_theme, _status| secondary_button_style(theme))
-                            .padding([2, 6])
-                            .on_press(Message::DismissToast),
-                    ]
-                    .align_y(Alignment::Center),
-                )
-                .max_width(580.0)
-                .padding([6, 14])
-                .style(move |_| {
-                    badge_container(
-                        if theme.is_dark() {
-                            Color::from_rgba(0.08, 0.12, 0.18, 0.95)
-                        } else {
-                            Color::from_rgba(1.0, 1.0, 1.0, 0.95)
-                        },
-                        theme.border_active(),
-                    )
-                })
-                .into()
-            } else {
-                Space::new().height(0).into()
-            }
-        } else {
-            Space::new().height(0).into()
-        };
-
-        // 4. Footer Bar with Presenter Shortcuts Guide
-        let shortcut_item = |k: &'static str, desc: &'static str| -> Element<'_, Message> {
-            row![
-                container(text(k).size(10).color(theme.text_primary()))
-                    .padding([2, 6])
-                    .style(move |_| badge_container(theme.bg_subtle(), theme.border_color())),
-                text(desc).size(11).color(theme.text_secondary()),
-            ]
-            .spacing(4)
-            .align_y(Alignment::Center)
-            .into()
-        };
-
-        let shortcuts_guide = row![
-            shortcut_item("Enter/Space", "Start"),
-            shortcut_item("O", "Custom Open"),
-            shortcut_item("E", "Edit"),
-            shortcut_item("D", "Demo"),
-            shortcut_item("R", "Refresh"),
-            shortcut_item("F", "Fullscreen"),
-            shortcut_item("L", "Theme"),
-            shortcut_item("H/?", "Help"),
-            shortcut_item("Esc", "Exit"),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center);
-
-        let footer_left = text(format!("Dir: {}", self.current_dir.display()))
-            .size(11)
-            .color(theme.text_secondary());
-
-        let footer_bar = container(
-            row![
-                footer_left,
-                Space::new().width(Length::Fill),
-                shortcuts_guide
-            ]
-            .padding([8, 24])
-            .align_y(Alignment::Center),
-        )
-        .style(move |_| footer_container(theme))
-        .width(Length::Fill);
-
-        // Assemble root layout
-        let base_content: Element<'_, Message> =
-            container(column![header_bar, toast_view, main_content, footer_bar,])
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(move |_| canvas_container(theme))
-                .into();
-
-        if self.is_help_modal_open {
-            let shortcut_row = |key_str: &'static str,
-                                desc: &'static str|
-             -> Element<'_, Message> {
-                row![
-                    container(text(key_str).size(11).color(theme.accent()))
-                        .padding([3, 8])
-                        .style(move |_| badge_container(theme.bg_subtle(), theme.border_color())),
-                    Space::new().width(12),
-                    text(desc).size(12).color(theme.text_primary()),
-                ]
-                .align_y(Alignment::Center)
-                .into()
-            };
-
-            let help_card = container(column![
-                row![
-                    text("KEYBOARD SHORTCUTS REFERENCE")
-                        .size(15)
-                        .color(theme.accent()),
-                    Space::new().width(Length::Fill),
-                    button(text("X").size(12))
-                        .style(move |_theme, _status| secondary_button_style(theme))
-                        .padding([2, 8])
-                        .on_press(Message::ToggleHelpModal),
-                ]
-                .align_y(Alignment::Center),
-                Space::new().height(16),
-                text("PLAYBACK & ACTIONS")
-                    .size(11)
-                    .color(theme.text_secondary()),
-                Space::new().height(6),
-                shortcut_row("Enter / Space", "Launch selected presentation"),
-                shortcut_row("O", "Open custom file or package dialog"),
-                shortcut_row("E", "Open selected file in Slide Editor"),
-                shortcut_row("D", "Launch Geek Demo showcase"),
-                shortcut_row("F / F11", "Toggle fullscreen mode"),
-                Space::new().height(14),
-                text("LIST NAVIGATION")
-                    .size(11)
-                    .color(theme.text_secondary()),
-                Space::new().height(6),
-                shortcut_row("Up / Down", "Select previous / next presentation"),
-                shortcut_row("Home / End", "Jump to first / last presentation"),
-                shortcut_row("R / F5", "Refresh presentation scan list"),
-                shortcut_row("Esc", "Close dialogs or clear notifications"),
-                Space::new().height(14),
-                text("SYSTEM & APPEARANCE")
-                    .size(11)
-                    .color(theme.text_secondary()),
-                Space::new().height(6),
-                shortcut_row("L", "Toggle Launcher Dark / Light theme"),
-                shortcut_row("I", "Install desktop launcher and file associations"),
-                shortcut_row("H / ?", "Toggle this keyboard shortcuts dialog"),
-                Space::new().height(22),
-                row![
-                    Space::new().width(Length::Fill),
-                    button(text("CLOSE (ESC)").size(12))
-                        .style(move |_theme, _status| primary_button_style(theme))
-                        .padding([8, 18])
-                        .on_press(Message::ToggleHelpModal),
-                ],
-            ])
-            .padding(24)
-            .width(Length::Fixed(560.0))
-            .style(move |_| modal_dialog_style(theme));
-
-            let modal_overlay: Element<'_, Message> = container(help_card)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .center_x(Length::Fill)
-                .center_y(Length::Fill)
-                .style(move |_| modal_backdrop_style(theme))
-                .into();
-
-            iced::widget::stack![base_content, modal_overlay].into()
-        } else if self.is_custom_open_open {
-            let modal_card = container(
-                column![
-                    row![
-                        text("CUSTOM PRESENTATION LAUNCHER").size(15).color(theme.accent()),
-                        Space::new().width(Length::Fill),
-                        button(text("X").size(12))
-                            .style(move |_theme, _status| secondary_button_style(theme))
-                            .padding([2, 8])
-                            .on_press(Message::CloseCustomOpenModal),
-                    ]
-                    .align_y(Alignment::Center),
-                    Space::new().height(8),
-                    text("Specify any presentation path to launch with custom options or open in Slide Editor:")
-                        .size(12)
-                        .color(theme.text_secondary()),
-                    Space::new().height(16),
-                    // Path Input
-                    row![
-                        text_input("Enter path to .slide, .typ, project folder, or deck.json...", &self.custom_open_path)
-                            .on_input(Message::CustomOpenPathChanged)
-                            .padding([8, 12])
-                            .size(13)
-                            .style(move |_theme, _status| search_input_style(theme))
-                            .width(Length::Fill),
-                        button(text("BROWSE...").size(12))
-                            .style(move |_theme, _status| secondary_button_style(theme))
-                            .padding([8, 14])
-                            .on_press(Message::BrowseCustomOpenPath),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                    Space::new().height(14),
-                    // Settings Row
-                    row![
-                        text("HUD Theme:").size(12).color(theme.text_secondary()),
-                        button(text("DARK HUD").size(11))
-                            .style(move |_theme, _status| chip_button_style(theme, self.custom_open_hud_theme == HudTheme::Dark))
-                            .padding([4, 10])
-                            .on_press(Message::SetCustomOpenHudTheme(HudTheme::Dark)),
-                        button(text("LIGHT HUD").size(11))
-                            .style(move |_theme, _status| chip_button_style(theme, self.custom_open_hud_theme == HudTheme::Light))
-                            .padding([4, 10])
-                            .on_press(Message::SetCustomOpenHudTheme(HudTheme::Light)),
-                        Space::new().width(12),
-                        text("Animation:").size(12).color(theme.text_secondary()),
-                        pick_list(
-                            AVAILABLE_ANIMATIONS,
-                            Some(self.custom_open_animation.as_str()),
-                            |s: &str| Message::SetCustomOpenAnimation(s.to_string())
-                        )
-                        .style(move |_theme, _status| pick_list_style(theme))
-                        .padding([4, 8])
-                        .text_size(12),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                    Space::new().height(12),
-                    row![
-                        checkbox(self.custom_open_fullscreen)
-                            .on_toggle(Message::ToggleCustomOpenFullscreen)
-                            .size(16),
-                        text("Start directly in Fullscreen").size(12).color(theme.text_secondary()),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                    Space::new().height(22),
-                    // Action Buttons Row
-                    row![
-                        button(text("▶ START (DARK HUD)").size(12))
-                            .style(move |_theme, _status| primary_button_style(theme))
-                            .padding([9, 14])
-                            .on_press(Message::ExecuteCustomOpenPresentation(HudTheme::Dark)),
-                        button(text("▶ START (LIGHT HUD)").size(12))
-                            .style(move |_theme, _status| secondary_button_style(theme))
-                            .padding([9, 14])
-                            .on_press(Message::ExecuteCustomOpenPresentation(HudTheme::Light)),
-                        button(text("OPEN IN SLIDE EDITOR").size(12))
-                            .style(move |_theme, _status| secondary_button_style(theme))
-                            .padding([9, 14])
-                            .on_press(Message::ExecuteCustomOpenInEditor),
-                        Space::new().width(Length::Fill),
-                        button(text("CANCEL").size(12))
-                            .style(move |_theme, _status| secondary_button_style(theme))
-                            .padding([9, 14])
-                            .on_press(Message::CloseCustomOpenModal),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                ]
-            )
-            .padding(24)
-            .width(Length::Fixed(680.0))
-            .style(move |_| modal_dialog_style(theme));
-
-            let modal_overlay: Element<'_, Message> = container(modal_card)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .center_x(Length::Fill)
-                .center_y(Length::Fill)
-                .style(move |_| modal_backdrop_style(theme))
-                .into();
-
-            iced::widget::stack![base_content, modal_overlay].into()
-        } else {
-            iced::widget::stack![base_content].into()
+        if hud_theme.is_light() {
+            cmd.arg("--light");
         }
+        match spawn_and_reap(&mut cmd) {
+            | Ok(()) => {
+                let theme_str = if hud_theme.is_light() {
+                    "Light"
+                } else {
+                    "Dark"
+                };
+                self.show_toast(&format!(
+                    "Launched in {} HUD: {}",
+                    theme_str,
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                ));
+            },
+            | Err(e) => {
+                self.show_toast(&format!("Failed to launch presentation: {e}"));
+            },
+        }
+    }
+
+    pub fn launch_demo_with_theme(
+        &mut self,
+        hud_theme: HudTheme,
+    ) {
+        let current_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("slide-viewer"));
+        let mut cmd = std::process::Command::new(current_exe);
+        cmd.arg("--demo");
+        cmd.arg("--animation").arg(&self.selected_animation);
+        if self.is_fullscreen {
+            cmd.arg("--fullscreen");
+        }
+        if hud_theme.is_light() {
+            cmd.arg("--light");
+        }
+        match spawn_and_reap(&mut cmd) {
+            | Ok(()) => {
+                let theme_str = if hud_theme.is_light() {
+                    "Light"
+                } else {
+                    "Dark"
+                };
+                self.show_toast(&format!("Launched Geek Demo showcase ({theme_str} HUD)"));
+            },
+            | Err(e) => {
+                self.show_toast(&format!("Failed to launch demo: {e}"));
+            },
+        }
+    }
+
+    fn play_selected(
+        &mut self,
+        hud: HudTheme,
+    ) {
+        if let Some(idx) = self.selected_index
+            && let Some(entry) = self.filtered_presentations().get(idx).copied()
+        {
+            let path = entry.path.clone();
+            let anim = self.selected_animation.clone();
+            let fs = self.is_fullscreen;
+            self.launch_path_with_options(path, hud, &anim, fs);
+        }
+    }
+
+    fn open_custom_modal(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.is_custom_open_open = true;
+        if self.custom_open_path.is_empty()
+            && let Some(idx) = self.selected_index
+            && let Some(entry) = self.filtered_presentations().get(idx).copied()
+        {
+            self.custom_open_path = entry.path.to_string_lossy().to_string();
+            let path = self.custom_open_path.clone();
+            self.custom_path_input
+                .update(cx, |state, cx| state.set_value(path, window, cx));
+        }
+        self.pending_focus_custom = true;
+        cx.notify();
+    }
+
+    fn execute_custom_open(
+        &mut self,
+        hud: HudTheme,
+        cx: &mut Context<Self>,
+    ) {
+        let raw_path = PathBuf::from(self.custom_open_path.trim());
+        match slide_core::compiler::resolve_presentation_target(&raw_path) {
+            | Ok(resolved) => {
+                self.is_custom_open_open = false;
+                let anim = self.custom_open_animation.clone();
+                let fs = self.custom_open_fullscreen;
+                self.launch_path_with_options(resolved, hud, &anim, fs);
+            },
+            | Err(e) => {
+                self.show_toast(&format!("Cannot open path: {e}"));
+            },
+        }
+        cx.notify();
+    }
+
+    fn execute_custom_open_in_editor(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) {
+        let raw_path = PathBuf::from(self.custom_open_path.trim());
+        let target = if raw_path.is_dir() {
+            slide_core::compiler::resolve_presentation_target(&raw_path)
+                .unwrap_or_else(|_| raw_path.clone())
+        } else {
+            raw_path
+        };
+        if target.exists() {
+            self.is_custom_open_open = false;
+            match launch_slide_editor(&target) {
+                | Ok(()) => self.show_toast("Opened in Slide Editor"),
+                | Err(e) => self.show_toast(&format!("Failed to open editor: {e}")),
+            }
+        } else {
+            self.show_toast("Specified presentation path does not exist");
+        }
+        cx.notify();
+    }
+
+    fn refresh(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) {
+        self.presentations = crate::scan_local_presentations();
+        if let Some(idx) = self.selected_index
+            && idx >= self.presentations.len()
+        {
+            self.selected_index = if self.presentations.is_empty() {
+                None
+            } else {
+                Some(0)
+            };
+        }
+        self.show_toast("Refreshed local presentations");
+        cx.notify();
+    }
+
+    fn handle_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Do not hijack typing inside focused text inputs.
+        let search_focused = window
+            .focused(cx)
+            .map(|h| h == self.search_input.read(cx).focus_handle(cx))
+            .unwrap_or(false);
+        let custom_focused = window
+            .focused(cx)
+            .map(|h| h == self.custom_path_input.read(cx).focus_handle(cx))
+            .unwrap_or(false);
+        let key = event.keystroke.key.to_ascii_lowercase();
+        if (search_focused || custom_focused) && key != "escape" && key != "enter" {
+            return;
+        }
+        match key.as_str() {
+            | "enter" | "space" => {
+                if self.is_custom_open_open {
+                    let hud = self.custom_open_hud_theme;
+                    self.execute_custom_open(hud, cx);
+                } else {
+                    let hud = self.hud_theme;
+                    self.play_selected(hud);
+                }
+            },
+            | "down" => {
+                let total = self.filtered_presentations().len();
+                if total > 0 {
+                    let next = match self.selected_index {
+                        | Some(i) => (i + 1) % total,
+                        | None => 0,
+                    };
+                    self.selected_index = Some(next);
+                }
+            },
+            | "up" => {
+                let total = self.filtered_presentations().len();
+                if total > 0 {
+                    let prev = match self.selected_index {
+                        | Some(0) | None => total.saturating_sub(1),
+                        | Some(i) => i - 1,
+                    };
+                    self.selected_index = Some(prev);
+                }
+            },
+            | "home" => {
+                if !self.filtered_presentations().is_empty() {
+                    self.selected_index = Some(0);
+                }
+            },
+            | "end" => {
+                let total = self.filtered_presentations().len();
+                if total > 0 {
+                    self.selected_index = Some(total - 1);
+                }
+            },
+            | "escape" => {
+                if self.is_help_modal_open {
+                    self.is_help_modal_open = false;
+                } else if self.is_custom_open_open {
+                    self.is_custom_open_open = false;
+                } else {
+                    self.toast_message = None;
+                }
+            },
+            | "f5" | "r" => self.refresh(cx),
+            | "o" => self.open_custom_modal(window, cx),
+            | "d" => {
+                let hud = self.hud_theme;
+                self.launch_demo_with_theme(hud);
+            },
+            | "e" => {
+                if let Some(idx) = self.selected_index
+                    && let Some(entry) = self.filtered_presentations().get(idx).copied()
+                {
+                    let path = entry.path.clone();
+                    match launch_slide_editor(&path) {
+                        | Ok(()) => self.show_toast("Opened in Slide Editor"),
+                        | Err(e) => self.show_toast(&format!("Failed to open editor: {e}")),
+                    }
+                }
+            },
+            | "i" => {
+                match install_viewer_to_system() {
+                    | Ok(msg) => self.show_toast(&format!("Installed: {msg}")),
+                    | Err(e) => self.show_toast(&format!("Failed to install: {e}")),
+                }
+            },
+            | "l" => self.theme = self.theme.toggle(),
+            | "h" | "?" => self.is_help_modal_open = !self.is_help_modal_open,
+            | "f11" | "f" => self.is_fullscreen = !self.is_fullscreen,
+            | _ => {},
+        }
+        cx.notify();
     }
 }
 
-/// Locate and launch slide-editor binary using multi-tier fallback strategy
+fn button_primary(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Button {
+    Button::new(id)
+        .label(label)
+        .primary()
+        .small()
+        .on_click(on_click)
+}
+
+fn button_secondary(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Button {
+    Button::new(id)
+        .label(label)
+        .secondary()
+        .small()
+        .on_click(on_click)
+}
+
+fn button_ghost(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Button {
+    Button::new(id)
+        .label(label)
+        .ghost()
+        .small()
+        .on_click(on_click)
+}
+
+fn chip(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Button {
+    Button::new(id)
+        .label(label)
+        .when(active, |b| b.primary())
+        .when(!active, |b| b.ghost())
+        .small()
+        .on_click(on_click)
+}
+
+fn tag(
+    label: impl Into<SharedString>,
+    fg: gpui::Hsla,
+    bg: gpui::Hsla,
+) -> Div {
+    div()
+        .px_2()
+        .py(px(1.0))
+        .rounded(px(4.0))
+        .bg(bg)
+        .text_color(fg)
+        .text_size(px(9.5))
+        .child(label.into())
+}
+
+fn animation_label(id: &str) -> &'static str {
+    match id {
+        | "fade" => "Fade",
+        | "zoom" => "Zoom",
+        | "slide-left" => "Slide Left",
+        | "slide-right" => "Slide Right",
+        | "slide-up" => "Slide Up",
+        | "slide-down" => "Slide Down",
+        | "slide-fade" => "Slide Fade",
+        | "wipe-left" => "Wipe Left",
+        | "wipe-right" => "Wipe Right",
+        | "wipe-diagonal" => "Wipe Diagonal",
+        | "iris" => "Iris",
+        | "glitch" => "Glitch",
+        | "cube" => "Cube",
+        | "particles" => "Particles",
+        | "cut" => "Cut",
+        | _ => "Fade",
+    }
+}
+
+impl gpui::Focusable for ViewerLauncherView {
+    fn focus_handle(
+        &self,
+        _cx: &App,
+    ) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for ViewerLauncherView {
+    fn render(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        if self.pending_focus_custom {
+            self.pending_focus_custom = false;
+            self.custom_path_input
+                .update(cx, |state, cx| state.focus(window, cx));
+        }
+        let theme = self.theme;
+        if self.last_theme != theme {
+            self.last_theme = theme;
+            crate::theme::sync_viewer_component_theme(theme, cx);
+        }
+        let filtered: Vec<SlideFileEntry> =
+            self.filtered_presentations().into_iter().cloned().collect();
+        let selected_entry = self
+            .selected_index
+            .and_then(|idx| filtered.get(idx).cloned());
+        let window_width: f32 = window.viewport_size().width.into();
+        let compact = window_width < 860.0;
+
+        // Header
+        let header_left = div()
+            .flex()
+            .flex_col()
+            .gap(px(1.0))
+            .min_w(px(0.0))
+            .child(
+                div()
+                    .text_size(px(16.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.text_primary())
+                    .child("Presentations"),
+            )
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(theme.text_secondary())
+                    .child("Pick a deck to inspect, configure playback, and launch it."),
+            );
+
+        let header_right = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .child(button_secondary("viewer-open-file", "Open file", {
+                let weak = cx.entity().downgrade();
+                move |_, _window, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        if let Some(path) = pick_presentation_file() {
+                            let hud = this.hud_theme;
+                            let anim = this.selected_animation.clone();
+                            let fs = this.is_fullscreen;
+                            this.launch_path_with_options(path, hud, &anim, fs);
+                        }
+                        cx.notify();
+                    });
+                }
+            }))
+            .child(button_secondary("viewer-custom-open", "Custom path", {
+                let weak = cx.entity().downgrade();
+                move |_, window, cx| {
+                    let _ = weak.update(cx, |this, cx| this.open_custom_modal(window, cx));
+                }
+            }))
+            .child(button_primary("viewer-demo", "Run demo", {
+                let weak = cx.entity().downgrade();
+                move |_, _window, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        let hud = this.hud_theme;
+                        this.launch_demo_with_theme(hud);
+                        cx.notify();
+                    });
+                }
+            }))
+            .child(button_ghost("viewer-refresh", "Refresh", {
+                let weak = cx.entity().downgrade();
+                move |_, _window, cx| {
+                    let _ = weak.update(cx, |this, cx| this.refresh(cx));
+                }
+            }))
+            .child(button_ghost(
+                "viewer-theme",
+                if theme.is_dark() {
+                    "Light theme"
+                } else {
+                    "Dark theme"
+                },
+                {
+                    let weak = cx.entity().downgrade();
+                    move |_, _window, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.theme = this.theme.toggle();
+                            cx.notify();
+                        });
+                    }
+                },
+            ))
+            .child(button_ghost("viewer-help", "Shortcuts", {
+                let weak = cx.entity().downgrade();
+                move |_, _window, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.is_help_modal_open = !this.is_help_modal_open;
+                        cx.notify();
+                    });
+                }
+            }));
+
+        let titlebar = TitleBar::new()
+            .bg(theme.titlebar_bg())
+            .border_color(theme.border_subtle())
+            .text_color(theme.text_primary())
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .min_w(px(0.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(20.0))
+                            .h(px(20.0))
+                            .rounded(px(6.0))
+                            .bg(theme.accent())
+                            .text_color(gpui::rgb(0x06121f))
+                            .child(Icon::new(IconName::Play).with_size(px(11.0))),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(theme.text_secondary())
+                            .child("Cargo Slide"),
+                    )
+                    .child(div().w(px(1.0)).h(px(13.0)).bg(theme.border_color()))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(theme.text_primary())
+                            .child("Presentation Launcher"),
+                    )
+                    .child(tag(
+                        concat!("v", env!("CARGO_PKG_VERSION")),
+                        theme.accent(),
+                        theme.accent_soft(),
+                    )),
+            );
+
+        let header = div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .px(px(18.0))
+            .py(px(10.0))
+            .bg(theme.bg_surface())
+            .border_b_1()
+            .border_color(theme.border_color())
+            .child(header_left)
+            .when(!compact, |this| this.child(header_right))
+            .when(compact, |this| {
+                this.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(button_primary("viewer-demo-compact", "Run demo", {
+                            let weak = cx.entity().downgrade();
+                            move |_, _window, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    let hud = this.hud_theme;
+                                    this.launch_demo_with_theme(hud);
+                                    cx.notify();
+                                });
+                            }
+                        }))
+                        .child(button_ghost(
+                            "viewer-theme-compact",
+                            if theme.is_dark() {
+                                "☀"
+                            } else {
+                                "☾"
+                            },
+                            {
+                                let weak = cx.entity().downgrade();
+                                move |_, _window, cx| {
+                                    let _ = weak.update(cx, |this, cx| {
+                                        this.theme = this.theme.toggle();
+                                        cx.notify();
+                                    });
+                                }
+                            },
+                        )),
+                )
+            });
+
+        // Library panel
+        let search_box = div()
+            .w_full()
+            .child(Input::new(&self.search_input).small().w_full());
+
+        let filter_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .child(chip(
+                "filter-all",
+                "All",
+                self.filter == PresentationFilter::All,
+                {
+                    let weak = cx.entity().downgrade();
+                    move |_, _window, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.filter = PresentationFilter::All;
+                            this.selected_index = Some(0);
+                            cx.notify();
+                        });
+                    }
+                },
+            ))
+            .child(chip(
+                "filter-packages",
+                "Packages",
+                self.filter == PresentationFilter::Packages,
+                {
+                    let weak = cx.entity().downgrade();
+                    move |_, _window, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.filter = PresentationFilter::Packages;
+                            this.selected_index = Some(0);
+                            cx.notify();
+                        });
+                    }
+                },
+            ))
+            .child(chip(
+                "filter-typst",
+                "Typst",
+                self.filter == PresentationFilter::Typst,
+                {
+                    let weak = cx.entity().downgrade();
+                    move |_, _window, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.filter = PresentationFilter::Typst;
+                            this.selected_index = Some(0);
+                            cx.notify();
+                        });
+                    }
+                },
+            ))
+            .child(chip(
+                "filter-favorites",
+                "Favorites",
+                self.filter == PresentationFilter::Favorites,
+                {
+                    let weak = cx.entity().downgrade();
+                    move |_, _window, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.filter = PresentationFilter::Favorites;
+                            this.selected_index = Some(0);
+                            cx.notify();
+                        });
+                    }
+                },
+            ))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(theme.text_muted())
+                    .child("Sort"),
+            )
+            .child(chip(
+                "sort-name",
+                "Name",
+                self.sort == PresentationSort::Name,
+                {
+                    let weak = cx.entity().downgrade();
+                    move |_, _window, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.sort = PresentationSort::Name;
+                            cx.notify();
+                        });
+                    }
+                },
+            ))
+            .child(chip(
+                "sort-slides",
+                "Slides",
+                self.sort == PresentationSort::SlideCount,
+                {
+                    let weak = cx.entity().downgrade();
+                    move |_, _window, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.sort = PresentationSort::SlideCount;
+                            cx.notify();
+                        });
+                    }
+                },
+            ))
+            .child(chip(
+                "sort-size",
+                "Size",
+                self.sort == PresentationSort::FileSize,
+                {
+                    let weak = cx.entity().downgrade();
+                    move |_, _window, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.sort = PresentationSort::FileSize;
+                            cx.notify();
+                        });
+                    }
+                },
+            ));
+
+        let mut cards = div()
+            .id("viewer-library-scroll")
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .pr_1();
+
+        if filtered.is_empty() {
+            cards = cards.child(
+                div()
+                    .w_full()
+                    .rounded(px(14.0))
+                    .bg(theme.bg_card())
+                    .border_1()
+                    .border_color(theme.border_color())
+                    .p_6()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .text_color(theme.text_primary())
+                            .child("No presentations found"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(theme.text_secondary())
+                            .child("Open any .slide package or Typst presentation, or launch the built-in showcase demo."),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_2()
+                            .child(button_primary("empty-demo", "Run showcase demo", {
+                                let weak = cx.entity().downgrade();
+                                move |_, _window, cx| {
+                                    let _ = weak.update(cx, |this, cx| {
+                                        let hud = this.hud_theme;
+                                        this.launch_demo_with_theme(hud);
+                                        cx.notify();
+                                    });
+                                }
+                            }))
+                            .child(button_secondary("empty-open", "Open file…", {
+                                let weak = cx.entity().downgrade();
+                                move |_, _window, cx| {
+                                    let _ = weak.update(cx, |this, cx| {
+                                        if let Some(path) = pick_presentation_file() {
+                                            let hud = this.hud_theme;
+                                            let anim = this.selected_animation.clone();
+                                            let fs = this.is_fullscreen;
+                                            this.launch_path_with_options(path, hud, &anim, fs);
+                                        }
+                                        cx.notify();
+                                    });
+                                }
+                            })),
+                    ),
+            );
+        } else {
+            for (idx, entry) in filtered.iter().enumerate() {
+                let is_selected = self.selected_index == Some(idx);
+                let path_fav = entry.path.clone();
+                let path_dark = entry.path.clone();
+                let path_light = entry.path.clone();
+                let path_edit = entry.path.clone();
+                let weak_select = cx.entity().downgrade();
+                let weak_dark = cx.entity().downgrade();
+                let weak_light = cx.entity().downgrade();
+                let weak_edit = cx.entity().downgrade();
+                let weak_fav = cx.entity().downgrade();
+
+                let type_badge = if entry.is_slide_pkg {
+                    tag(".slide", theme.accent(), theme.accent_soft())
+                } else {
+                    tag(
+                        ".typ",
+                        theme.accent_purple(),
+                        if theme.is_dark() {
+                            gpui::rgba(0xa78bfa26).into()
+                        } else {
+                            gpui::rgba(0x7c3aed1f).into()
+                        },
+                    )
+                };
+
+                let mut meta_row = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(type_badge)
+                    .child(tag(
+                        if entry.slides_count == 0 {
+                            "Typst source".to_string()
+                        } else {
+                            format!("{} slides", entry.slides_count)
+                        },
+                        theme.text_secondary(),
+                        theme.bg_subtle(),
+                    ))
+                    .child(tag(
+                        entry.size_str.clone(),
+                        theme.text_secondary(),
+                        theme.bg_subtle(),
+                    ));
+                if let Some(ref ratio) = entry.aspect_ratio {
+                    meta_row = meta_row.child(tag(
+                        ratio.clone(),
+                        theme.text_secondary(),
+                        theme.bg_subtle(),
+                    ));
+                }
+                if entry.has_notes {
+                    meta_row = meta_row.child(tag("Notes", theme.accent(), theme.bg_subtle()));
+                }
+
+                let card = div()
+                    .id(("viewer-card", idx))
+                    .w_full()
+                    .rounded(px(12.0))
+                    .bg(if is_selected {
+                        theme.bg_card_active()
+                    } else {
+                        theme.bg_card()
+                    })
+                    .border_1()
+                    .border_color(if is_selected {
+                        theme.border_active()
+                    } else {
+                        theme.border_color()
+                    })
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(theme.accent()))
+                    .on_click(move |_, _window, cx| {
+                        let _ = weak_select.update(cx, |this, cx| {
+                            this.selected_index = Some(idx);
+                            cx.notify();
+                        });
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_start()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id(("viewer-fav", idx))
+                                    .px_1()
+                                    .rounded(px(6.0))
+                                    .text_size(px(14.0))
+                                    .text_color(if entry.is_favorite {
+                                        theme.warning()
+                                    } else {
+                                        theme.text_muted()
+                                    })
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(theme.bg_subtle()))
+                                    .on_click(move |_, _window, cx| {
+                                        let path = path_fav.clone();
+                                        let _ = weak_fav.update(cx, |this, cx| {
+                                            let is_fav = crate::toggle_favorite_file(&path);
+                                            for p in &mut this.presentations {
+                                                if p.path == path {
+                                                    p.is_favorite = is_fav;
+                                                }
+                                            }
+                                            this.show_toast(if is_fav {
+                                                "Added to favorites"
+                                            } else {
+                                                "Removed from favorites"
+                                            });
+                                            cx.notify();
+                                        });
+                                    })
+                                    .child(if entry.is_favorite {
+                                        "★"
+                                    } else {
+                                        "☆"
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.5))
+                                            .text_color(theme.text_primary())
+                                            .child(entry.title.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(theme.text_muted())
+                                            .child(entry.path.to_string_lossy().to_string()),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(meta_row)
+                            .child(div().flex_1())
+                            .child(button_primary(
+                                ("card-play-dark", idx),
+                                "▶ Dark",
+                                move |_, _window, cx| {
+                                    let path = path_dark.clone();
+                                    let _ = weak_dark.update(cx, |this, cx| {
+                                        let anim = this.selected_animation.clone();
+                                        let fs = this.is_fullscreen;
+                                        this.launch_path_with_options(
+                                            path,
+                                            HudTheme::Dark,
+                                            &anim,
+                                            fs,
+                                        );
+                                        cx.notify();
+                                    });
+                                },
+                            ))
+                            .child(button_secondary(
+                                ("card-play-light", idx),
+                                "▶ Light",
+                                move |_, _window, cx| {
+                                    let path = path_light.clone();
+                                    let _ = weak_light.update(cx, |this, cx| {
+                                        let anim = this.selected_animation.clone();
+                                        let fs = this.is_fullscreen;
+                                        this.launch_path_with_options(
+                                            path,
+                                            HudTheme::Light,
+                                            &anim,
+                                            fs,
+                                        );
+                                        cx.notify();
+                                    });
+                                },
+                            ))
+                            .child(button_ghost(
+                                ("card-edit", idx),
+                                "Edit",
+                                move |_, _window, cx| {
+                                    let path = path_edit.clone();
+                                    let _ = weak_edit.update(cx, |this, cx| {
+                                        match launch_slide_editor(&path) {
+                                            | Ok(()) => this.show_toast("Opened in Slide Editor"),
+                                            | Err(e) => {
+                                                this.show_toast(&format!(
+                                                    "Failed to open editor: {e}"
+                                                ));
+                                            },
+                                        }
+                                        cx.notify();
+                                    });
+                                },
+                            )),
+                    );
+                cards = cards.child(card);
+            }
+        }
+
+        let library_panel = div()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(theme.text_secondary())
+                            .child("PRESENTATION LIBRARY"),
+                    )
+                    .child(tag(
+                        format!("{} items", filtered.len()),
+                        theme.text_secondary(),
+                        theme.bg_subtle(),
+                    )),
+            )
+            .child(search_box)
+            .child(filter_row)
+            .child(cards);
+
+        // Detail panel
+        let detail_content: AnyElement = if let Some(entry) = selected_entry {
+            let weak_dark = cx.entity().downgrade();
+            let weak_light = cx.entity().downgrade();
+            let weak_edit = cx.entity().downgrade();
+            let weak_copy = cx.entity().downgrade();
+            let weak_install = cx.entity().downgrade();
+            let weak_verify = cx.entity().downgrade();
+            let weak_anim_prev = cx.entity().downgrade();
+            let weak_anim_next = cx.entity().downgrade();
+            let weak_hud_dark = cx.entity().downgrade();
+            let weak_hud_light = cx.entity().downgrade();
+            let weak_fs = cx.entity().downgrade();
+
+            let mut detail = div().flex().flex_col().gap_3().w_full().child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.0))
+                    .child(
+                        div()
+                            .text_size(px(15.0))
+                            .text_color(theme.text_primary())
+                            .child(entry.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(theme.text_muted())
+                            .child(entry.path.to_string_lossy().to_string()),
+                    ),
+            );
+
+            let stat = |label: &'static str, value: String, color: gpui::Hsla| -> Div {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .text_color(theme.text_muted())
+                            .child(label),
+                    )
+                    .child(div().text_size(px(13.0)).text_color(color).child(value))
+            };
+
+            detail = detail.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap_5()
+                    .child(stat(
+                        "SLIDES",
+                        if entry.slides_count == 0 {
+                            "—".to_string()
+                        } else {
+                            entry.slides_count.to_string()
+                        },
+                        theme.accent(),
+                    ))
+                    .child(stat("SIZE", entry.size_str.clone(), theme.text_primary()))
+                    .child(stat(
+                        "FORMAT",
+                        if entry.is_slide_pkg {
+                            ".slide".to_string()
+                        } else {
+                            ".typ".to_string()
+                        },
+                        theme.text_primary(),
+                    )),
+            );
+
+            let mut extra = div().flex().flex_col().gap_1().w_full();
+            if let Some(ref auth) = entry.author {
+                extra = extra.child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(theme.text_secondary())
+                        .child(format!("Author: {auth}")),
+                );
+            }
+            extra = extra.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(if entry.has_notes {
+                        theme.success()
+                    } else {
+                        theme.text_muted()
+                    })
+                    .child(if entry.has_notes {
+                        "Includes presenter notes"
+                    } else {
+                        "No speaker notes"
+                    }),
+            );
+            if let Some(ref ratio) = entry.aspect_ratio {
+                extra = extra.child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(theme.text_secondary())
+                        .child(format!("Aspect ratio: {ratio}")),
+                );
+            }
+            detail = detail.child(extra);
+
+            if entry.is_slide_pkg {
+                let verify_path = entry.path.clone();
+                detail = detail.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(button_secondary(
+                            "detail-verify",
+                            "Verify package integrity",
+                            move |_, _window, cx| {
+                                let path = verify_path.clone();
+                                let _ = weak_verify.update(cx, |this, cx| {
+                                    match slide_core::package::verify_package_integrity(&path) {
+                                        | Ok(report) => {
+                                            this.show_toast(&format!(
+                                                "Verified: {} slides, {} assets ({:.1} KB)",
+                                                report.slide_count,
+                                                report.asset_count,
+                                                report.file_size as f64 / 1024.0
+                                            ));
+                                            this.integrity_report = Some((path, report));
+                                        },
+                                        | Err(e) => {
+                                            this.show_toast(&format!(
+                                                "Verification failed: {e}"
+                                            ));
+                                        },
+                                    }
+                                    cx.notify();
+                                });
+                            },
+                        ))
+                        .when(
+                            self.integrity_report
+                                .as_ref()
+                                .is_some_and(|(p, _)| p == &entry.path),
+                            |this| {
+                                if let Some((_, rep)) = self.integrity_report.as_ref() {
+                                    this.child(
+                                        div()
+                                            .rounded(px(8.0))
+                                            .bg(theme.bg_subtle())
+                                            .border_1()
+                                            .border_color(theme.border_active())
+                                            .p_2()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.0))
+                                                    .text_color(theme.success())
+                                                    .child("Package integrity verified"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.0))
+                                                    .text_color(theme.text_secondary())
+                                                    .child(format!(
+                                                        "{} slides · {} embedded assets · valid LZMA2 TAR archive",
+                                                        rep.slide_count, rep.asset_count
+                                                    )),
+                                            ),
+                                    )
+                                } else {
+                                    this
+                                }
+                            },
+                        ),
+                );
+            }
+
+            detail = detail.child(div().w_full().h(px(1.0)).bg(theme.border_color()));
+
+            detail = detail.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(theme.text_secondary())
+                    .child("PLAYBACK & EDITOR"),
+            );
+
+            // Animation picker
+            detail = detail.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(theme.text_secondary())
+                            .child("Animation"),
+                    )
+                    .child(div().flex_1())
+                    .child(button_ghost("anim-prev", "◀", move |_, _window, cx| {
+                        let _ = weak_anim_prev.update(cx, |this, cx| {
+                            let idx = animation_index(&this.selected_animation);
+                            let prev = if idx == 0 {
+                                AVAILABLE_ANIMATIONS.len() - 1
+                            } else {
+                                idx - 1
+                            };
+                            this.selected_animation = AVAILABLE_ANIMATIONS[prev].to_string();
+                            cx.notify();
+                        });
+                    }))
+                    .child(tag(
+                        animation_label(&self.selected_animation),
+                        theme.accent(),
+                        theme.accent_soft(),
+                    ))
+                    .child(button_ghost("anim-next", "▶", move |_, _window, cx| {
+                        let _ = weak_anim_next.update(cx, |this, cx| {
+                            let idx = animation_index(&this.selected_animation);
+                            let next = (idx + 1) % AVAILABLE_ANIMATIONS.len();
+                            this.selected_animation = AVAILABLE_ANIMATIONS[next].to_string();
+                            cx.notify();
+                        });
+                    })),
+            );
+
+            // HUD theme
+            detail = detail.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(theme.text_secondary())
+                            .child("Default HUD theme"),
+                    )
+                    .child(div().flex_1())
+                    .child(chip(
+                        "detail-hud-dark",
+                        "Dark",
+                        self.hud_theme == HudTheme::Dark,
+                        move |_, _window, cx| {
+                            let _ = weak_hud_dark.update(cx, |this, cx| {
+                                this.hud_theme = HudTheme::Dark;
+                                cx.notify();
+                            });
+                        },
+                    ))
+                    .child(chip(
+                        "detail-hud-light",
+                        "Light",
+                        self.hud_theme == HudTheme::Light,
+                        move |_, _window, cx| {
+                            let _ = weak_hud_light.update(cx, |this, cx| {
+                                this.hud_theme = HudTheme::Light;
+                                cx.notify();
+                            });
+                        },
+                    )),
+            );
+
+            // Fullscreen checkbox
+            detail = detail.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Checkbox::new("detail-fullscreen")
+                            .checked(self.is_fullscreen)
+                            .label("Start in fullscreen")
+                            .on_click(move |next, _window, cx| {
+                                let next = *next;
+                                let _ = weak_fs.update(cx, |this, cx| {
+                                    this.is_fullscreen = next;
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                    .text_size(px(11.0))
+                    .text_color(theme.text_secondary()),
+            );
+
+            let dark_path = entry.path.clone();
+            let light_path = entry.path.clone();
+            let edit_path = entry.path.clone();
+            let copy_path = entry.path.clone();
+
+            detail = detail
+                .child(button_primary(
+                    "detail-start-dark",
+                    "▶ Start in Dark HUD",
+                    move |_, _window, cx| {
+                        let path = dark_path.clone();
+                        let _ = weak_dark.update(cx, |this, cx| {
+                            let anim = this.selected_animation.clone();
+                            let fs = this.is_fullscreen;
+                            this.launch_path_with_options(path, HudTheme::Dark, &anim, fs);
+                            cx.notify();
+                        });
+                    },
+                ))
+                .child(button_secondary(
+                    "detail-start-light",
+                    "▶ Start in Light HUD",
+                    move |_, _window, cx| {
+                        let path = light_path.clone();
+                        let _ = weak_light.update(cx, |this, cx| {
+                            let anim = this.selected_animation.clone();
+                            let fs = this.is_fullscreen;
+                            this.launch_path_with_options(path, HudTheme::Light, &anim, fs);
+                            cx.notify();
+                        });
+                    },
+                ))
+                .child(button_secondary(
+                    "detail-edit",
+                    "Open in Slide Editor",
+                    move |_, _window, cx| {
+                        let path = edit_path.clone();
+                        let _ = weak_edit.update(cx, |this, cx| {
+                            match launch_slide_editor(&path) {
+                                | Ok(()) => this.show_toast("Opened in Slide Editor"),
+                                | Err(e) => this.show_toast(&format!("Failed to open editor: {e}")),
+                            }
+                            cx.notify();
+                        });
+                    },
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .child(button_ghost(
+                            "detail-copy",
+                            "Copy path",
+                            move |_, _window, cx| {
+                                let path = copy_path.clone();
+                                let _ = weak_copy.update(cx, |this, cx| {
+                                    this.show_toast(&format!("Path: {}", path.display()));
+                                    cx.notify();
+                                });
+                            },
+                        ))
+                        .child(div().flex_1())
+                        .child(button_ghost(
+                            "detail-install",
+                            "Install associations",
+                            move |_, _window, cx| {
+                                let _ = weak_install.update(cx, |this, cx| {
+                                    match install_viewer_to_system() {
+                                        | Ok(msg) => this.show_toast(&format!("Installed: {msg}")),
+                                        | Err(e) => {
+                                            this.show_toast(&format!("Install failed: {e}"));
+                                        },
+                                    }
+                                    cx.notify();
+                                });
+                            },
+                        )),
+                );
+
+            detail.into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .w_full()
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(theme.text_primary())
+                        .child("Select a presentation"),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(theme.text_secondary())
+                        .child("Pick a deck from the library to inspect details, configure playback, and launch it."),
+                )
+                .into_any_element()
+        };
+
+        let detail_panel = div()
+            .id("viewer-detail-scroll")
+            .w(px(if compact { 300.0 } else { 360.0 }))
+            .min_h(px(0.0))
+            .flex_shrink_0()
+            .overflow_y_scroll()
+            .p_4()
+            .rounded(px(14.0))
+            .bg(theme.bg_surface())
+            .border_1()
+            .border_color(theme.border_color())
+            .child(detail_content);
+
+        let main = div()
+            .flex_1()
+            .min_h(px(0.0))
+            .flex()
+            .flex_row()
+            .gap_4()
+            .p_4()
+            .child(library_panel)
+            .child(detail_panel);
+
+        // Footer
+        let shortcut = |key: &'static str, desc: &'static str| -> Div {
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(tag(key, theme.text_primary(), theme.bg_subtle()))
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(theme.text_secondary())
+                        .child(desc),
+                )
+        };
+
+        let footer = div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .px(px(18.0))
+            .py(px(8.0))
+            .bg(theme.bg_surface())
+            .border_t_1()
+            .border_color(theme.border_color())
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(theme.text_muted())
+                    .child(format!("Directory: {}", self.current_dir.display())),
+            )
+            .when(!compact, |this| {
+                this.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(shortcut("Enter", "Play"))
+                        .child(shortcut("O", "Open"))
+                        .child(shortcut("E", "Edit"))
+                        .child(shortcut("D", "Demo"))
+                        .child(shortcut("R", "Refresh"))
+                        .child(shortcut("F", "Fullscreen"))
+                        .child(shortcut("L", "Theme"))
+                        .child(shortcut("H", "Help"))
+                        .child(shortcut("Esc", "Close")),
+                )
+            });
+
+        let mut root = div()
+            .id("viewer-root")
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme.bg_canvas())
+            .text_color(theme.text_primary())
+            .track_focus(&self.focus_handle)
+            .on_key_down({
+                let weak = cx.entity().downgrade();
+                move |event: &KeyDownEvent, window, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.handle_key(event, window, cx);
+                    });
+                }
+            })
+            .child(titlebar)
+            .child(header)
+            .child(main)
+            .child(footer);
+
+        // Toast
+        if let Some((ref msg, ref at)) = self.toast_message {
+            if at.elapsed().as_secs() < 4 {
+                let weak_dismiss = cx.entity().downgrade();
+                root = root.child(
+                    div()
+                        .absolute()
+                        .bottom(px(46.0))
+                        .left(px(0.0))
+                        .right(px(0.0))
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .rounded(px(999.0))
+                                .bg(theme.bg_surface())
+                                .border_1()
+                                .border_color(theme.border_active())
+                                .px_4()
+                                .py_2()
+                                .shadow_lg()
+                                .child(
+                                    div()
+                                        .max_w(px(520.0))
+                                        .text_size(px(11.0))
+                                        .text_color(theme.accent())
+                                        .child(msg.clone()),
+                                )
+                                .child(button_ghost(
+                                    "toast-dismiss",
+                                    "✕",
+                                    move |_, _window, cx| {
+                                        let _ = weak_dismiss.update(cx, |this, cx| {
+                                            this.toast_message = None;
+                                            cx.notify();
+                                        });
+                                    },
+                                )),
+                        ),
+                );
+            }
+        }
+
+        // Help modal
+        if self.is_help_modal_open {
+            let weak_close = cx.entity().downgrade();
+            let shortcut_row = |key: &'static str, desc: &'static str| -> Div {
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(tag(key, theme.accent(), theme.accent_soft()))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(theme.text_primary())
+                            .child(desc),
+                    )
+            };
+            let dialog = div()
+                .id("viewer-help-dialog")
+                .w(px(540.0))
+                .max_h(relative(0.86))
+                .overflow_y_scroll()
+                .rounded(px(16.0))
+                .bg(theme.bg_card())
+                .border_1()
+                .border_color(theme.border_color())
+                .p_5()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(15.0))
+                                .text_color(theme.text_primary())
+                                .child("Keyboard shortcuts"),
+                        )
+                        .child(button_ghost("help-close", "✕", move |_, _window, cx| {
+                            let _ = weak_close.update(cx, |this, cx| {
+                                this.is_help_modal_open = false;
+                                cx.notify();
+                            });
+                        })),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(theme.text_muted())
+                        .child("PLAYBACK & ACTIONS"),
+                )
+                .child(shortcut_row(
+                    "Enter / Space",
+                    "Launch the selected presentation",
+                ))
+                .child(shortcut_row(
+                    "O",
+                    "Open the custom file or package launcher",
+                ))
+                .child(shortcut_row("E", "Open the selected file in Slide Editor"))
+                .child(shortcut_row("D", "Launch the Geek Demo showcase"))
+                .child(shortcut_row("F / F11", "Toggle fullscreen mode"))
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(theme.text_muted())
+                        .child("LIBRARY NAVIGATION"),
+                )
+                .child(shortcut_row(
+                    "↑ / ↓",
+                    "Select previous or next presentation",
+                ))
+                .child(shortcut_row(
+                    "Home / End",
+                    "Jump to the first or last presentation",
+                ))
+                .child(shortcut_row("R / F5", "Rescan local presentations"))
+                .child(shortcut_row("Esc", "Close dialogs or clear notifications"))
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(theme.text_muted())
+                        .child("SYSTEM & APPEARANCE"),
+                )
+                .child(shortcut_row("L", "Toggle dark / light launcher theme"))
+                .child(shortcut_row(
+                    "I",
+                    "Install desktop launcher and file associations",
+                ))
+                .child(shortcut_row("H / ?", "Toggle this shortcut reference"));
+
+            let weak_backdrop = cx.entity().downgrade();
+            root = root.child(
+                div()
+                    .id("viewer-help-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .bg(theme.backdrop())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
+                        let _ = weak_backdrop.update(cx, |this, cx| {
+                            this.is_help_modal_open = false;
+                            cx.notify();
+                        });
+                    })
+                    .child(dialog),
+            );
+        }
+
+        // Custom open modal
+        if self.is_custom_open_open {
+            let weak_close = cx.entity().downgrade();
+            let weak_cancel = weak_close.clone();
+            let weak_browse = cx.entity().downgrade();
+            let weak_anim_prev = cx.entity().downgrade();
+            let weak_anim_next = cx.entity().downgrade();
+            let weak_hud_dark = cx.entity().downgrade();
+            let weak_hud_light = cx.entity().downgrade();
+            let weak_fs = cx.entity().downgrade();
+            let weak_start_dark = cx.entity().downgrade();
+            let weak_start_light = cx.entity().downgrade();
+            let weak_edit = cx.entity().downgrade();
+
+            let dialog = div()
+                .id("viewer-custom-dialog")
+                .w(px(660.0))
+                .max_h(relative(0.86))
+                .overflow_y_scroll()
+                .rounded(px(16.0))
+                .bg(theme.bg_card())
+                .border_1()
+                .border_color(theme.border_color())
+                .p_5()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(px(15.0))
+                                        .text_color(theme.text_primary())
+                                        .child("Open presentation by path"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(theme.text_secondary())
+                                        .child("Launch any .slide, .typ, project folder, or deck.json with custom playback options."),
+                                ),
+                        )
+                        .child(button_ghost("custom-close", "✕", move |_, _window, cx| {
+                            let _ = weak_close.update(cx, |this, cx| {
+                                this.is_custom_open_open = false;
+                                cx.notify();
+                            });
+                        })),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .w_full()
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(Input::new(&self.custom_path_input).small().w_full()),
+                        )
+                        .child(button_secondary("custom-browse", "Browse…", move |_, window, cx| {
+                            if let Some(path) = pick_presentation_file() {
+                                let text = path.to_string_lossy().to_string();
+                                let _ = weak_browse.update(cx, |this, cx| {
+                                    this.custom_open_path = text.clone();
+                                    this.custom_path_input
+                                        .update(cx, |state, cx| state.set_value(text, window, cx));
+                                    cx.notify();
+                                });
+                            }
+                        })),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(theme.text_secondary())
+                                .child("HUD theme"),
+                        )
+                        .child(chip(
+                            "custom-hud-dark",
+                            "Dark",
+                            self.custom_open_hud_theme == HudTheme::Dark,
+                            move |_, _window, cx| {
+                                let _ = weak_hud_dark.update(cx, |this, cx| {
+                                    this.custom_open_hud_theme = HudTheme::Dark;
+                                    cx.notify();
+                                });
+                            },
+                        ))
+                        .child(chip(
+                            "custom-hud-light",
+                            "Light",
+                            self.custom_open_hud_theme == HudTheme::Light,
+                            move |_, _window, cx| {
+                                let _ = weak_hud_light.update(cx, |this, cx| {
+                                    this.custom_open_hud_theme = HudTheme::Light;
+                                    cx.notify();
+                                });
+                            },
+                        ))
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(theme.text_secondary())
+                                .child("Animation"),
+                        )
+                        .child(button_ghost("custom-anim-prev", "◀", move |_, _window, cx| {
+                            let _ = weak_anim_prev.update(cx, |this, cx| {
+                                let idx = animation_index(&this.custom_open_animation);
+                                let prev = if idx == 0 {
+                                    AVAILABLE_ANIMATIONS.len() - 1
+                                } else {
+                                    idx - 1
+                                };
+                                this.custom_open_animation = AVAILABLE_ANIMATIONS[prev].to_string();
+                                cx.notify();
+                            });
+                        }))
+                        .child(tag(
+                            animation_label(&self.custom_open_animation),
+                            theme.accent(),
+                            theme.accent_soft(),
+                        ))
+                        .child(button_ghost("custom-anim-next", "▶", move |_, _window, cx| {
+                            let _ = weak_anim_next.update(cx, |this, cx| {
+                                let idx = animation_index(&this.custom_open_animation);
+                                let next = (idx + 1) % AVAILABLE_ANIMATIONS.len();
+                                this.custom_open_animation = AVAILABLE_ANIMATIONS[next].to_string();
+                                cx.notify();
+                            });
+                        })),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Checkbox::new("custom-fullscreen")
+                                .checked(self.custom_open_fullscreen)
+                                .label("Start in fullscreen")
+                                .on_click(move |next, _window, cx| {
+                                    let next = *next;
+                                    let _ = weak_fs.update(cx, |this, cx| {
+                                        this.custom_open_fullscreen = next;
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                        .text_size(px(11.0))
+                        .text_color(theme.text_secondary()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(button_primary(
+                            "custom-start-dark",
+                            "▶ Start in Dark HUD",
+                            move |_, _window, cx| {
+                                let _ = weak_start_dark.update(cx, |this, cx| {
+                                    this.execute_custom_open(HudTheme::Dark, cx);
+                                });
+                            },
+                        ))
+                        .child(button_secondary(
+                            "custom-start-light",
+                            "▶ Start in Light HUD",
+                            move |_, _window, cx| {
+                                let _ = weak_start_light.update(cx, |this, cx| {
+                                    this.execute_custom_open(HudTheme::Light, cx);
+                                });
+                            },
+                        ))
+                        .child(button_secondary(
+                            "custom-open-editor",
+                            "Open in Slide Editor",
+                            move |_, _window, cx| {
+                                let _ = weak_edit.update(cx, |this, cx| {
+                                    this.execute_custom_open_in_editor(cx);
+                                });
+                            },
+                        ))
+                        .child(div().flex_1())
+                        .child(button_ghost("custom-cancel", "Cancel", move |_, _window, cx| {
+                            let _ = weak_cancel.update(cx, |this, cx| {
+                                this.is_custom_open_open = false;
+                                cx.notify();
+                            });
+                        })),
+                );
+
+            let weak_backdrop = cx.entity().downgrade();
+            root = root.child(
+                div()
+                    .id("viewer-custom-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .bg(theme.backdrop())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
+                        let _ = weak_backdrop.update(cx, |this, cx| {
+                            this.is_custom_open_open = false;
+                            cx.notify();
+                        });
+                    })
+                    .child(dialog),
+            );
+        }
+
+        root
+    }
+}
+
+/// Locate and launch slide-editor binary using a multi-tier fallback strategy.
 pub fn launch_slide_editor(path: &std::path::Path) -> std::io::Result<()> {
     let exe_name = if cfg!(windows) {
         "slide-editor.exe"
@@ -1596,7 +2171,7 @@ pub fn launch_slide_editor(path: &std::path::Path) -> std::io::Result<()> {
     {
         let sibling = parent.join(exe_name);
         if sibling.is_file()
-            && spawn_and_reap(std::process::Command::new(&sibling).arg(path)).is_ok()
+            && spawn_and_reap(&mut std::process::Command::new(&sibling).arg(path)).is_ok()
         {
             return Ok(());
         }
@@ -1606,20 +2181,20 @@ pub fn launch_slide_editor(path: &std::path::Path) -> std::io::Result<()> {
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
         let cargo_bin = home.join(format!(".cargo/bin/{exe_name}"));
         if cargo_bin.is_file()
-            && spawn_and_reap(std::process::Command::new(&cargo_bin).arg(path)).is_ok()
+            && spawn_and_reap(&mut std::process::Command::new(&cargo_bin).arg(path)).is_ok()
         {
             return Ok(());
         }
         let local_bin = home.join(format!(".local/bin/{exe_name}"));
         if local_bin.is_file()
-            && spawn_and_reap(std::process::Command::new(&local_bin).arg(path)).is_ok()
+            && spawn_and_reap(&mut std::process::Command::new(&local_bin).arg(path)).is_ok()
         {
             return Ok(());
         }
     }
 
     // 3. System PATH lookup
-    if spawn_and_reap(std::process::Command::new(exe_name).arg(path)).is_ok() {
+    if spawn_and_reap(&mut std::process::Command::new(exe_name).arg(path)).is_ok() {
         return Ok(());
     }
 

@@ -12,7 +12,7 @@ Part of the [Cargo Slide](https://github.com/Apich-Organization/cargo-slide) pre
   - Document flows naturally as rendered vector pages.
   - **In-Place Slide Editing**: Click any slide to edit its Typst markup directly inside the visual canvas, with debounced live recompilation and visual updates.
 - **Pure Native Rust GUI**:
-  - Built with [iced](https://github.com/iced-rs/iced) (native desktop GUI toolkit).
+  - Built with [GPUI](https://gpui.rs) v0.3 and [GPUI Component](https://github.com/longbridge/gpui-kit) v1.0.
   - No Electron, no Tauri, no WebView, no Chromium runtime dependencies.
   - Software & vector accelerated rendering via `tiny-skia` and `resvg` across Linux (X11 & Wayland), macOS, and Windows.
 - **Dual Format Support**:

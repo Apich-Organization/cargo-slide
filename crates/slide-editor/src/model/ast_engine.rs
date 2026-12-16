@@ -440,6 +440,16 @@ pub struct WysiwygSlide {
     pub element_transitions: std::collections::HashMap<String, ElementTransition>,
 }
 
+/// A top-level syntax node, possibly extracted from inside a slide background
+/// wrapper `#[ #set page(...) ... ]`.
+#[derive(Clone)]
+struct FlatTopNode<'a> {
+    node: LinkedNode<'a>,
+    hash_node: Option<LinkedNode<'a>>,
+    start: usize,
+    wrapper: Option<Range<usize>>,
+}
+
 /// Main document engine backed by official `typst_syntax`
 #[derive(Debug, Clone)]
 pub struct TypstDocumentEngine {
@@ -464,8 +474,9 @@ impl TypstDocumentEngine {
         let root = typst_syntax::parse(&self.source_text);
         let linked_root = LinkedNode::new(&root);
 
-        let has_slide_macros = linked_root.children().any(|child| {
-            if let Some(fc) = child.get().cast::<ast::FuncCall>() {
+        let flat_nodes = self.flatten_top_nodes(&linked_root);
+        let has_slide_macros = flat_nodes.iter().any(|flat| {
+            if let Some(fc) = flat.node.get().cast::<ast::FuncCall>() {
                 let callee = fc.callee().to_untyped().full_text();
                 is_slide_macro(callee.as_str())
             } else {
@@ -477,9 +488,9 @@ impl TypstDocumentEngine {
         let mut block_counter = 0usize;
 
         if has_slide_macros {
-            self.reparse_macro_slides(&linked_root, &mut slides, &mut block_counter);
+            self.reparse_macro_slides(&flat_nodes, &mut slides, &mut block_counter);
         } else {
-            self.reparse_pagebreak_slides(&linked_root, &mut slides, &mut block_counter);
+            self.reparse_pagebreak_slides(&flat_nodes, &mut slides, &mut block_counter);
         }
 
         if slides.is_empty() {
@@ -513,29 +524,95 @@ impl TypstDocumentEngine {
         self.slides = slides;
     }
 
+    fn flatten_top_nodes<'a>(
+        &self,
+        linked_root: &LinkedNode<'a>,
+    ) -> Vec<FlatTopNode<'a>> {
+        let mut out: Vec<FlatTopNode<'a>> = Vec::new();
+        let mut pending_hash: Option<LinkedNode<'a>> = None;
+        for child in linked_root.children() {
+            if child.kind() == SyntaxKind::Hash {
+                if pending_hash.is_none() {
+                    pending_hash = Some(child.clone());
+                }
+                continue;
+            }
+            let start = pending_hash
+                .as_ref()
+                .map_or(child.range().start, |h| h.range().start);
+            if child.kind() == SyntaxKind::ContentBlock {
+                let span = start..child.range().end;
+                if is_background_wrapper_span(&self.source_text, span.clone()) {
+                    // A content block wraps its markup in a `Markup` node.
+                    for inner in child.children() {
+                        if inner.kind() == SyntaxKind::Markup {
+                            self.flatten_wrapper_markup(&inner, &span, &mut out);
+                        }
+                    }
+                    pending_hash = None;
+                    continue;
+                }
+            }
+            out.push(FlatTopNode {
+                node: child.clone(),
+                hash_node: pending_hash.take(),
+                start,
+                wrapper: None,
+            });
+        }
+        out
+    }
+
+    fn flatten_wrapper_markup<'a>(
+        &self,
+        markup: &LinkedNode<'a>,
+        span: &Range<usize>,
+        out: &mut Vec<FlatTopNode<'a>>,
+    ) {
+        let mut inner_hash: Option<LinkedNode<'a>> = None;
+        for inner in markup.children() {
+            match inner.kind() {
+                | SyntaxKind::Hash => {
+                    if inner_hash.is_none() {
+                        inner_hash = Some(inner.clone());
+                    }
+                    continue;
+                },
+                | SyntaxKind::LeftBracket | SyntaxKind::RightBracket => continue,
+                | _ => {},
+            }
+            let inner_start = inner_hash
+                .as_ref()
+                .map_or(inner.range().start, |h| h.range().start);
+            if is_page_set_rule(&self.source_text, inner_hash.as_ref(), &inner) {
+                inner_hash = None;
+                continue;
+            }
+            out.push(FlatTopNode {
+                node: inner.clone(),
+                hash_node: inner_hash.take(),
+                start: inner_start,
+                wrapper: Some(span.clone()),
+            });
+        }
+    }
+
     fn reparse_macro_slides(
         &self,
-        linked_root: &LinkedNode,
+        flat_nodes: &[FlatTopNode<'_>],
         slides: &mut Vec<WysiwygSlide>,
         block_counter: &mut usize,
     ) {
-        let mut last_hash_start: Option<usize> = None;
         let mut pending_preamble_blocks: Vec<WysiwygBlock> = Vec::new();
 
-        for child in linked_root.children() {
+        for flat in flat_nodes {
+            let child = &flat.node;
             let kind = child.kind();
             if kind == SyntaxKind::Space || kind == SyntaxKind::Parbreak {
                 continue;
             }
 
-            if kind == SyntaxKind::Hash {
-                if last_hash_start.is_none() {
-                    last_hash_start = Some(child.range().start);
-                }
-                continue;
-            }
-
-            let start = last_hash_start.take().unwrap_or(child.range().start);
+            let start = flat.start;
 
             if let Some(fc) = child.get().cast::<ast::FuncCall>() {
                 let callee = fc.callee().to_untyped().full_text();
@@ -570,7 +647,10 @@ impl TypstDocumentEngine {
                         }
                     }
 
-                    let slide_range = start..child.range().end;
+                    let slide_range = flat
+                        .wrapper
+                        .clone()
+                        .unwrap_or_else(|| start..child.range().end);
                     if slide_transition.is_none() {
                         let slide_slice = self.source_text.get(slide_range.clone()).unwrap_or("");
                         slide_transition = extract_transition_from_raw(slide_slice);
@@ -640,31 +720,26 @@ impl TypstDocumentEngine {
 
     fn reparse_pagebreak_slides(
         &self,
-        linked_root: &LinkedNode,
+        flat_nodes: &[FlatTopNode<'_>],
         slides: &mut Vec<WysiwygSlide>,
         block_counter: &mut usize,
     ) {
         let mut slide_nodes = Vec::new();
         let mut slide_start_offset = 0;
-        let mut last_hash_start: Option<usize> = None;
         let mut has_seen_heading = false;
 
-        let has_explicit_pagebreaks = linked_root.children().any(|child| {
-            let full_range = child.range();
+        let has_explicit_pagebreaks = flat_nodes.iter().any(|flat| {
+            let full_range = flat.start..flat.node.range().end;
             let raw_text = self.source_text.get(full_range).unwrap_or("");
-            is_slide_boundary(&child, raw_text)
+            is_slide_boundary(&flat.node, raw_text)
         });
 
-        for child in linked_root.children() {
-            if child.kind() == SyntaxKind::Hash {
-                if last_hash_start.is_none() {
-                    last_hash_start = Some(child.range().start);
-                }
-                slide_nodes.push(child);
-                continue;
+        for flat in flat_nodes {
+            let child = &flat.node;
+            let start = flat.start;
+            if let Some(h) = &flat.hash_node {
+                slide_nodes.push(h.clone());
             }
-
-            let start = last_hash_start.take().unwrap_or(child.range().start);
             let full_range = start..child.range().end;
             let raw_text = self.source_text.get(full_range).unwrap_or("").to_string();
 
@@ -687,19 +762,7 @@ impl TypstDocumentEngine {
                     &mut current_transitions,
                 );
 
-                let slide_title = current_blocks
-                    .iter()
-                    .find_map(|b| {
-                        match b {
-                            | WysiwygBlock::Heading { title, .. } => Some(title.clone()),
-                            | WysiwygBlock::FuncCall { callee, args, .. }
-                                if callee == "title-slide" =>
-                            {
-                                extract_arg_str(args, "title")
-                            },
-                            | _ => None,
-                        }
-                    })
+                let slide_title = extract_slide_title_from_blocks(&current_blocks)
                     .unwrap_or_else(|| format!("Slide {slide_num}"));
 
                 let slide_range = slide_start_offset..start;
@@ -730,19 +793,7 @@ impl TypstDocumentEngine {
                         &mut current_transitions,
                     );
 
-                    let slide_title = current_blocks
-                        .iter()
-                        .find_map(|b| {
-                            match b {
-                                | WysiwygBlock::Heading { title, .. } => Some(title.clone()),
-                                | WysiwygBlock::FuncCall { callee, args, .. }
-                                    if callee == "title-slide" =>
-                                {
-                                    extract_arg_str(args, "title")
-                                },
-                                | _ => None,
-                            }
-                        })
+                    let slide_title = extract_slide_title_from_blocks(&current_blocks)
                         .unwrap_or_else(|| format!("Slide {slide_num}"));
 
                     let slide_range = slide_start_offset..start;
@@ -762,7 +813,7 @@ impl TypstDocumentEngine {
                 has_seen_heading = true;
             }
 
-            slide_nodes.push(child);
+            slide_nodes.push(child.clone());
         }
 
         // Seal final slide
@@ -777,17 +828,7 @@ impl TypstDocumentEngine {
             &mut current_transitions,
         );
 
-        let slide_title = current_blocks
-            .iter()
-            .find_map(|b| {
-                match b {
-                    | WysiwygBlock::Heading { title, .. } => Some(title.clone()),
-                    | WysiwygBlock::FuncCall { callee, args, .. } if callee == "title-slide" => {
-                        extract_arg_str(args, "title")
-                    },
-                    | _ => None,
-                }
-            })
+        let slide_title = extract_slide_title_from_blocks(&current_blocks)
             .unwrap_or_else(|| format!("Slide {slide_num}"));
 
         let slide_range = slide_start_offset..self.source_text.len();
@@ -1253,6 +1294,67 @@ fn is_slide_macro(callee: &str) -> bool {
 }
 
 /// Check if a node corresponds to an explicit pagebreak separator
+/// Extract a slide title from its blocks, looking through block/box background
+/// wrappers so a wrapped heading still names the slide.
+fn extract_slide_title_from_blocks(blocks: &[WysiwygBlock]) -> Option<String> {
+    for b in blocks {
+        match b {
+            | WysiwygBlock::Heading { title, .. } => return Some(title.clone()),
+            | WysiwygBlock::FuncCall {
+                callee, args, raw, ..
+            } if callee == "title-slide" => {
+                if let Some(t) = extract_arg_str(args, "title") {
+                    return Some(t);
+                }
+                let _ = raw;
+            },
+            | WysiwygBlock::FuncCall { callee, raw, .. }
+                if callee == "block" || callee == "box" || callee == "text" =>
+            {
+                for line in raw.lines() {
+                    let trimmed = line.trim();
+                    if let Some(h) = trimmed.strip_prefix("= ") {
+                        let h = h.trim();
+                        if !h.is_empty() {
+                            return Some(h.to_string());
+                        }
+                    }
+                }
+            },
+            | _ => {},
+        }
+    }
+    None
+}
+
+/// Returns true if the given source span is a scoped slide background wrapper
+/// (`#[ #set page(...) ... ]`).
+fn is_background_wrapper_span(
+    source: &str,
+    range: Range<usize>,
+) -> bool {
+    let Some(slice) = source.get(range) else {
+        return false;
+    };
+    let trimmed = slice.trim_start();
+    trimmed.starts_with("#[") && trimmed.contains("#set page(")
+}
+
+/// Returns true if a flattened node is a `#set page(...)` rule inside a
+/// background wrapper (which is metadata, not slide content).
+fn is_page_set_rule(
+    source: &str,
+    hash_node: Option<&LinkedNode>,
+    node: &LinkedNode,
+) -> bool {
+    let start = hash_node.map_or(node.range().start, |h| h.range().start);
+    let Some(raw) = source.get(start..node.range().end) else {
+        return false;
+    };
+    let trimmed = raw.trim_start();
+    trimmed.starts_with("#set page(") || trimmed.starts_with("set page(")
+}
+
 fn is_slide_boundary(
     node: &LinkedNode,
     raw_text: &str,
