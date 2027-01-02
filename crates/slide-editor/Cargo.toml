@@ -34,7 +34,7 @@ typst-syntax = "0.15"
 regex = "1.13"
 open.workspace = true
 
-smallvec = "1"
+smallvec = "2"
 
 [lints]
 

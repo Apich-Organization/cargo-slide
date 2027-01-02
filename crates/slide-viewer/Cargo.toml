@@ -35,7 +35,7 @@ walkdir.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 
-smallvec = "1"
+smallvec = "2"
 
 [lints]
 
